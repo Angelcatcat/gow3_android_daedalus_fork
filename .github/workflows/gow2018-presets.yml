@@ -1,0 +1,48 @@
+name: Inspect published Bachata GOW presets
+on:
+  push:
+    branches: [gow2018-android]
+    paths: [".github/workflows/gow2018-presets.yml"]
+permissions:
+  contents: read
+jobs:
+  presets:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check public release metadata and game patch assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          gh api repos/JICA98/Bachata-S4/releases/tags/v0.2.8 > release.json
+          jq -r '.assets[]|[.name,.size,.digest]|@tsv' release.json
+          python3 - <<'PY'
+          import json, pathlib, hashlib, subprocess, zipfile, re
+          assets=json.load(open("release.json"))["assets"]
+          for a in assets:
+              if not a["name"].lower().endswith((".apk",".zip",".tar.gz",".xz",".tar.zst")): continue
+              if a["size"]>600000000: continue
+              print("Checking",a["name"])
+              subprocess.run(["curl","--retry","3","-fsSL",a["browser_download_url"],"-o","release.bin"],check=True)
+              if a.get("digest"): assert a["digest"]=="sha256:"+hashlib.sha256(open("release.bin","rb").read()).hexdigest()
+              if not zipfile.is_zipfile("release.bin"):
+                  names=subprocess.check_output(["tar","tf","release.bin"],text=True).splitlines()
+                  print([p for p in names if re.search("gow2018|god.?of.?war|CUSA07408|gow18",p,re.I)][:80])
+                  continue
+              with zipfile.ZipFile("release.bin") as z:
+                  for p in z.namelist():
+                      if p.startswith("assets/") and re.search("patch|preset|gow|fix|07408|god.?of.?war",p,re.I): print(p)
+                      if p.endswith((".json",".xml",".toml",".ini",".txt",".yml",".yaml",".patch",".cpp",".kt")) and z.getinfo(p).file_size<8000000:
+                          data=z.read(p)
+                          if re.search(rb'CUSA074(08|10|11|12|35)|God.of.War.?(2018|\\\(2018)|gow2018|gow18',data,re.I):
+                              print("MATCH",p)
+                              out=pathlib.Path("matched")/hashlib.sha256(data).hexdigest()[:10]
+                              out.mkdir(parents=True,exist_ok=True)
+                              (out/pathlib.Path(p).name).write_bytes(data)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GOW-preset-metadata
+          path: matched/
+          retention-days: 1
+          if-no-files-found: ignore

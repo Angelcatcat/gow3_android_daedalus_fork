@@ -3,6 +3,7 @@ name: GOW 2018 Android
 on:
   push:
     branches: [gow2018-android]
+    paths-ignore: [".github/workflows/gow2018-presets.yml"]
   workflow_dispatch:
 
 permissions:
@@ -14,7 +15,7 @@ concurrency:
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/gow2018-android'
+    if: github.ref == 'refs/heads/gow2018-android' && !contains(github.event.head_commit.message, '[presets]')
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:

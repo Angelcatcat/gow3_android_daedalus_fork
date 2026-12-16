@@ -368,10 +368,11 @@ static void drop_range(uintptr_t start, uintptr_t end) {
 }
 /* GOW 01.35 requests a 472 GiB PRT aperture and suggests 0x9900000000
  * for worker stacks. Track the aperture in the guest VMA tree only. Its
- * first pages stay addressable, with room below for ordinary allocations
- * and the Bachata fixed page at 0x4f80000000. */
+ * active pages include offsets through 0x3e2f000000 at startup. Place
+ * these below the 39-bit ceiling, above the 64 GiB arena. The Bachata
+ * fixed page occupies a separate slice inside this sparse reservation. */
 #define GOW_PRT_SIZE UINT64_C(0x7600000000)
-#define GOW_PRT_BASE UINT64_C(0x5000000000)
+#define GOW_PRT_BASE UINT64_C(0x2100000000)
 #define GOW_HOST_END UINT64_C(0x6000000000)
 #define GOW_SPARSE UINT64_MAX
 static int sparse_reservation(size_t i) {
@@ -402,15 +403,25 @@ static int32_t place(void **inout, uint64_t size, int prot, int flags, uint64_t 
         if (!address) return NO_MEMORY;
     }
 #ifndef _WIN32
-    if (address>=GOW_HOST_END || size>GOW_HOST_END-address) {
+    size_t vi=vma_index(address);
+    int sparse=sparse_reservation(vi) && vmas[vi].start<=address;
+    /* Above the normal arena accept only unused sparse pages. Never
+     * replace an Android mapping there, even on old kernels. */
+    uintptr_t limit=sparse ? UINT64_C(0x8000000000) : GOW_HOST_END;
+    if (address>=limit || size>limit-address) {
         fprintf(stderr,"GOW2018: map exceeds host range %p size=%" PRIu64 "\n",(void*)address,size);
         return NO_MEMORY;
     }
-    size_t vi=vma_index(address);
-    if (sparse_reservation(vi) && vmas[vi].start<=address) {
+    if (sparse) {
         if (address+size>vmas[vi].end || kind==KIND_RESERVED) return NO_MEMORY;
         void *mapped=mmap((void*)address,size,host_prot(prot),MAP_SHARED|MAP_FIXED_NOREPLACE,pool_fd,(off_t)phys);
-        if (mapped==MAP_FAILED) return NO_MEMORY;
+        if (mapped==MAP_FAILED) {
+            fprintf(stderr,"GOW2018: sparse map rejected %p size=%" PRIu64 " errno=%d\n",(void*)address,size,errno);
+            return NO_MEMORY;
+        }
+        static unsigned prt_log_count;
+        if (prt_log_count++<4 || (address-GOW_PRT_BASE)==UINT64_C(0x3e26000000))
+            printf("GOW2018: sparse mapping %p size=%" PRIu64 " offset=%#" PRIxPTR "\n",mapped,size,address-GOW_PRT_BASE);
         if (mapped!=(void*)address) { munmap(mapped,size); return NO_MEMORY; }
     } else
 #endif

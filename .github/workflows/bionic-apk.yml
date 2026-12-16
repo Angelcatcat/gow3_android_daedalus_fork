@@ -45,6 +45,8 @@ jobs:
           python -m unittest discover -s tests -p 'test_gow2018*.py'
           g++ -std=c++20 -pthread tests/test_fiber_bionic.cpp -o "$RUNNER_TEMP/fiber"
           "$RUNNER_TEMP/fiber"
+          gcc -std=c11 -O2 -I. -Isrc -ffunction-sections -fdata-sections -Wl,--gc-sections tests/gow2018_prt.c -pthread -o "$RUNNER_TEMP/prt"
+          "$RUNNER_TEMP/prt"
           bash tools/android/bionic/build_prepare.sh host
           python -m unittest discover -s tests -p 'test_bionic_prepare.py'
           python -m compileall -q tools/android/bionic scripts

@@ -483,6 +483,7 @@ void PatchGlobalDataShareAccess(IR::Inst& inst, Info& info, Descriptors& descrip
     }
 
     if (inst.GetOpcode() == IR::Opcode::DataOrderedCount) {
+        info.uses_ordered_count = true;
         if (HasAppendBufferLaneOffset(inst)) {
             RemoveAppendBufferLaneOffset(inst);
             const IR::Value replacement =

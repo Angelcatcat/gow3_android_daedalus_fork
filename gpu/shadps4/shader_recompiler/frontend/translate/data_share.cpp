@@ -353,10 +353,10 @@ void Translator::DS_CONSUME(const GcnInst& inst) {
 }
 
 void Translator::DS_ORDERED_COUNT(const GcnInst& inst) {
-    const IR::U32 vaddr{GetSrc(inst.src[0])};
+    // The source operand is not part of the GDS counter address.
     const u32 offset0 = u32(inst.control.ds.offset0);
     const IR::U32 base = ir.BitFieldExtract(ir.GetM0(), ir.Imm32(16), ir.Imm32(16));
-    const IR::U32 gds_offset = ir.IAdd(base, ir.IAdd(vaddr, ir.Imm32(offset0)));
+    const IR::U32 gds_offset = ir.IAdd(base, ir.Imm32(offset0));
     const IR::U32 prev = ir.DataOrderedCount(ir.ShiftRightLogical(gds_offset, ir.Imm32(2u)));
     SetDst(inst.dst[0], prev);
 }

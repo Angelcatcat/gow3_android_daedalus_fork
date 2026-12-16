@@ -10,6 +10,7 @@ inline constexpr const char* names[] = {"empty-buffer", "short-buffer", "empty-t
                                         "invalid-texture", "dma-miss"};
 inline constexpr const char* stages[] = {"fragment", "tess-control", "tess-eval",
                                          "vertex", "geometry", "compute", "other"};
+inline std::atomic<unsigned> missingDescriptors{};
 inline std::atomic<unsigned> totals[Count]{}, examples[Count]{}, packets{}, window{};
 inline std::atomic<std::uint64_t> recorded[Count][256]{};
 
@@ -19,6 +20,7 @@ inline void Record(Kind kind, unsigned stage, std::uint64_t hash, unsigned slot,
                    std::uint64_t addr, std::uint64_t requested, std::uint64_t bound,
                    unsigned missing = 0) {
     using namespace std;
+    if (kind == EmptyTexture && missing == 0xff) missingDescriptors.fetch_add(1, memory_order_relaxed);
     totals[kind].fetch_add(1, memory_order_relaxed);
     if (examples[kind].load(memory_order_relaxed) >= 64) return;
     const uint64_t key = (hash * 0x9e3779b97f4a7c15ULL ^ (uint64_t(slot) << 16) ^
@@ -39,13 +41,24 @@ inline unsigned Missing(const Fetch& fetch, unsigned count) {
         if (fetch.offsets[i] == 0xffffu) result |= 1u << i;
     return result;
 }
-inline void Report() {
+inline std::atomic<unsigned> splitCalls{}, splitGroups{}, splitSamples{};
+inline void Ordered(std::uint64_t hash, unsigned groups, unsigned threads) {
+    using namespace std;
+    splitCalls.fetch_add(1, memory_order_relaxed);
+    splitGroups.fetch_add(groups, memory_order_relaxed);
+    if (splitSamples.load(memory_order_relaxed) < 12 &&
+        splitSamples.fetch_add(1, memory_order_relaxed) < 12)
+        fprintf(stderr, "GOW2018 ordered: hash=%#llx groups=%u threads=%u\n",
+                (unsigned long long)hash, groups, threads);
+}
+inline void Report(std::uint64_t reads = 0) {
     using namespace std;
     const auto n = window.fetch_add(1, memory_order_relaxed);
     unsigned values[Count]{};
     for (unsigned i = 0; i < Count; ++i) values[i] = totals[i].exchange(0, memory_order_relaxed);
-    fprintf(stderr, "GOW2018 window: id=%u emptyBuf=%u shortened=%u emptyTex=%u invalidTex=%u dmaPages=%u queueReg=%u\n",
+    fprintf(stderr, "GOW2018 window: id=%u emptyBuf=%u shortened=%u emptyTex=%u invalidTex=%u dmaPages=%u queueReg=%u readFaultsTotal=%llu splitCalls=%u splitGroups=%u missingAllTex=%u\n",
             n, values[0], values[1], values[2], values[3], values[4],
-            packets.exchange(0, memory_order_relaxed));
+            packets.exchange(0, memory_order_relaxed), (unsigned long long)reads,
+            splitCalls.exchange(0), splitGroups.exchange(0), missingDescriptors.exchange(0));
 }
 } // namespace GowGraphicsLog

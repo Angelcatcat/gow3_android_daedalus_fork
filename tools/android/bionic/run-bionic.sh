@@ -38,7 +38,20 @@ echo "Bionic Vulkan selection: $turnip${GOW3_VULKAN_DRIVER:+ ($GOW3_VULKAN_DRIVE
 export GOW3_ANDROID_INPUT=1 GOW3_PAD_FILE="$base/android-pad.state" GOW3_PAD_QUIET=1
 export GOW3_IME_FILE="$base/ime.request" GOW3_AUDIO_FIFO="$base/audio.fifo"
 export GOW3_PRESENT_SOCKET="$base/present.sock"
-export GOW3_READBACK_LINEAR=1 GOW3_READBACKS=1
+export GOW3_READBACK_LINEAR=1 GOW3_READBACKS=2
+if [ "$(setting gow2018_precise)" = 0 ]; then export GOW3_READBACKS=1; fi
+case "$turnip" in
+ gen8|adreno7xx) use_tu=1 ;;
+ custom) case "$custom" in *libvulkan_freedreno*.so|*turnip*.so) use_tu=1 ;; *) use_tu=0 ;; esac ;;
+ *) use_tu=0 ;;
+esac
+if [ "$use_tu" = 1 ] && [ "$(setting gow2018_nolrz)" != 0 ]; then
+ case ",${TU_DEBUG:-}," in
+  *,nolrz,*) ;;
+  *) export TU_DEBUG="${TU_DEBUG:+$TU_DEBUG,}nolrz" ;;
+ esac
+fi
+echo "GOW2018 profile: readbacks=$GOW3_READBACKS turnip=$use_tu TU_DEBUG=${TU_DEBUG:-unset} orderedSplit=1"
 export GOW3_DIRECT_MEMORY_ACCESS="$(setting gow2018_dma)"
 export GOW3_DIRECT_MEMORY_ACCESS="${GOW3_DIRECT_MEMORY_ACCESS:-1}"
 export GOW3_COPY_GPU_BUFFERS=1

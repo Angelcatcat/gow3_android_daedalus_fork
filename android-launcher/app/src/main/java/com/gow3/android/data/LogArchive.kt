@@ -41,7 +41,7 @@ internal object LogArchive {
         val counts = Regex("indexed=([0-9]+) unresolved=([0-9]+)")
         file.forEachLine { line ->
             when {
-                line.startsWith("GOW2018 GPU: dynamic constants=") -> {
+                line.startsWith("GOW2018 GPU: dynamic constants=") || line.startsWith("GOW2018 profile:") -> {
                     seen = true
                     header.add(line.take(300))
                 }
@@ -56,7 +56,7 @@ internal object LogArchive {
                         if (missed > 0 && samples.size < 320) samples.add(line.take(300))
                     }
                 }
-                line.startsWith("GOW2018 bind:") && samples.size < 320 -> samples.add(line.take(300))
+                (line.startsWith("GOW2018 bind:") || line.startsWith("GOW2018 ordered:")) && samples.size < 320 -> samples.add(line.take(300))
                 line.startsWith("GOW2018 window:") || line.startsWith("Frame stats:") ||
                 line.startsWith("Guest fault") || line.startsWith("STOP:") -> {
                     if (windows.size == 80) windows.removeFirst()

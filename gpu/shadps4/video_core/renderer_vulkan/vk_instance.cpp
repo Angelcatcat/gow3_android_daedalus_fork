@@ -346,7 +346,7 @@ bool Instance::CreateDevice() {
     }
     shader_image_atomic_int64 = features.shaderInt64 &&
         bool(GetFormatProperties(physical_device, vk::Format::eR64Uint).optimalTilingFeatures &
-             vk::FormatFeatureFlagBits::eStorageImageAtomic) &&
+             vk::FormatFeatureFlagBits2::eStorageImageAtomic) &&
         feature_chain.get<vk::PhysicalDeviceShaderImageAtomicInt64FeaturesEXT>()
             .shaderImageInt64Atomics &&
         add_extension(VK_EXT_SHADER_IMAGE_ATOMIC_INT64_EXTENSION_NAME);

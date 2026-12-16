@@ -327,7 +327,7 @@ static int32_t memory_io(void *buffer, uint64_t size, int64_t offset, int write)
     if (!buffer || offset<0) return ERR_PARAMETER;
     pthread_mutex_lock(&lock);
     if (!memory_size) { pthread_mutex_unlock(&lock); return ERR_MEMORY_NOT_READY; }
-    if ((uint64_t)offset+size>memory_size) { pthread_mutex_unlock(&lock); return ERR_PARAMETER; }
+    if (size>memory_size || (uint64_t)offset>memory_size-size) { pthread_mutex_unlock(&lock); return ERR_PARAMETER; }
     FILE *f=fopen(memory_path,"r+b");
     int32_t r=ERR_INTERNAL;
     if (f && !fseek(f,offset,SEEK_SET) &&
@@ -340,7 +340,78 @@ static int32_t memory_io(void *buffer, uint64_t size, int64_t offset, int write)
 static ABI int32_t memory_get(int32_t user, void *buffer, uint64_t size, int64_t offset) { (void)user; return memory_io(buffer,size,offset,0); }
 static ABI int32_t memory_set(int32_t user, void *buffer, uint64_t size, int64_t offset) { (void)user; return memory_io(buffer,size,offset,1); }
 
+/* GOW 2018 uses the single-user, slot zero SaveDataMemory2 API. */
+typedef struct { uint32_t option; int32_t user; uint64_t size,icon_size;
+    const Param *param; const void *icon; uint32_t slot; } Setup2;
+typedef struct { void *buf; uint64_t size; int64_t offset; char pad[40]; } Chunk2;
+typedef struct { int32_t user,pad; Chunk2 *data; Param *param; void *icon; uint32_t count_or_slot,slot; } Transfer2;
+typedef struct { int32_t user; uint32_t slot,options; } Sync2;
+typedef struct { int32_t type,error,user,pad; TitleId title; DirName dir; char reserved[40]; } Event2;
+static int32_t synced_user;
+static char meta2[640];
+static ABI int32_t setup2(const Setup2 *a,uint64_t *previous) {
+    if (!a || a->slot || a->size>UINT64_C(1073741824)) return ERR_PARAMETER;
+    char base[600],path[680];
+    root(a->user,NULL,base,sizeof(base));
+    snprintf(meta2,sizeof(meta2),"%s.memory",base);
+    snprintf(path,sizeof(path),"%s/memory.dat",meta2);
+    struct stat st;
+    uint64_t existing=stat(path,&st)==0 ? (uint64_t)st.st_size : 0;
+    int32_t result=memory_setup(a->user,a->size,existing ? NULL : a->param);
+    if (!result && previous) *previous=existing;
+    return result;
+}
+static ABI int32_t get2(Transfer2 *a) {
+    if (!a || a->count_or_slot) return ERR_PARAMETER;
+    if (!memory_size) return ERR_MEMORY_NOT_READY;
+    if (a->param) read_param(meta2,a->param);
+    Chunk2 *d=a->data;
+    return d ? memory_io(d->buf,d->size,d->offset,0) : 0;
+}
+static ABI int32_t set2(const Transfer2 *a) {
+    if (!a || a->slot || a->count_or_slot>1024) return ERR_PARAMETER;
+    if (!memory_size) return ERR_MEMORY_NOT_READY;
+    uint32_t count=a->count_or_slot ? a->count_or_slot : 1;
+    for (uint32_t i=0;a->data && i<count;i++) {
+        const Chunk2 *d=a->data+i;
+        if (!d->buf || d->offset<0 || d->size>memory_size ||
+            (uint64_t)d->offset>memory_size-d->size) return ERR_PARAMETER;
+    }
+    for (uint32_t i=0;a->data && i<count;i++) {
+        const Chunk2 *d=a->data+i;
+        int32_t r=memory_io(d->buf,d->size,d->offset,1);
+        if (r) return r;
+    }
+    if (a->param) write_param(meta2,a->param);
+    return 0;
+}
+static ABI int32_t sync2(const Sync2 *a) {
+    if (!a || a->slot) return ERR_PARAMETER;
+    if (!memory_size) return ERR_MEMORY_NOT_READY;
+    pthread_mutex_lock(&lock);
+    FILE *f=fopen(memory_path,"r+b");
+    int ok=f && !fsync(fileno(f));
+    if (f) fclose(f);
+    if (ok) synced_user=a->user;
+    pthread_mutex_unlock(&lock);
+    return ok ? 0 : ERR_INTERNAL;
+}
+static ABI int32_t event2(const void *param,Event2 *event) {
+    (void)param;
+    if (!event) return ERR_PARAMETER;
+    pthread_mutex_lock(&lock);
+    int user=synced_user;
+    synced_user=0;
+    pthread_mutex_unlock(&lock);
+    if (!user) return ERR_NOT_FOUND;
+    *event=(Event2){.type=3,.user=user};
+    memcpy(event->title.data,title_id,sizeof(event->title.data));
+    return 0;
+}
 static const RuntimeExport exports[]={
+    {"sceSaveDataSetupSaveDataMemory2",setup2},{"sceSaveDataGetSaveDataMemory2",get2},
+    {"sceSaveDataSetSaveDataMemory2",set2},{"sceSaveDataSyncSaveDataMemory",sync2},
+    {"sceSaveDataGetEventResult",event2},
     {"sceSaveDataInitialize",save_initialize}, {"sceSaveDataInitialize2",save_initialize},
     {"sceSaveDataInitialize3",save_initialize}, {"sceSaveDataTerminate",save_terminate},
     {"sceSaveDataMount",save_mount}, {"sceSaveDataMount2",save_mount2}, {"sceSaveDataUmount",save_umount},

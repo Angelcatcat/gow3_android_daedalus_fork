@@ -618,7 +618,52 @@ static ABI int32_t mouse_close(int32_t handle) { (void)handle; return 0; }
 static ABI int32_t audio_in_open(void) { return AUDIO_IN_NOT_OPENED; }
 
 
+/* Local installation, no background delivery or PSN session. */
+static uint64_t language_mask=UINT64_MAX;
+static ABI int32_t playgo_set_language(int h,uint64_t mask) {
+    if (!h || h!=playgo_handle) return PLAYGO_BAD_HANDLE;
+    language_mask=mask;
+    return 0;
+}
+static ABI int32_t playgo_get_language(int h,uint64_t *mask) {
+    if (!h || h!=playgo_handle) return PLAYGO_BAD_HANDLE;
+    if (!mask) return PLAYGO_BAD_POINTER;
+    *mask=language_mask;
+    return 0;
+}
+static ABI int32_t playgo_get_todo(int h,void *list,uint32_t capacity,uint32_t *n) {
+    (void)list; (void)capacity;
+    if (!h || h!=playgo_handle) return PLAYGO_BAD_HANDLE;
+    if (!n) return PLAYGO_BAD_POINTER;
+    *n=0;
+    return 0;
+}
+static ABI int32_t playgo_eta(int h,const uint16_t *ids,uint32_t n,int64_t *eta) {
+    (void)ids; (void)n;
+    if (!h || h!=playgo_handle) return PLAYGO_BAD_HANDLE;
+    if (!eta) return PLAYGO_BAD_POINTER;
+    *eta=0;
+    return 0;
+}
+static ABI int32_t local_mac(uint8_t *out,int flags) {
+    (void)flags;
+    if (!out) return NET_EINVAL;
+    memcpy(out,(const uint8_t[]){2,0,0,7,0x40,8},6);
+    return 0;
+}
+static ABI int32_t uuid_create(uint8_t *out) {
+    if (!out) return (int32_t)0x8002000e;
+    FILE *f=fopen("/dev/urandom","rb");
+    if (!f) return (int32_t)0x80020005;
+    size_t n=fread(out,1,16,f);
+    fclose(f);
+    if (n!=16) return (int32_t)0x80020005;
+    out[7]=(out[7]&15)|64;
+    out[8]=(out[8]&63)|128;
+    return 0;
+}
 static const RuntimeExport exports[]={
+    {"sceNetGetMacAddress",local_mac}, {"sceKernelUuidCreate",uuid_create},
     {"sceUserServiceInitialize",user_initialize}, {"sceUserServiceTerminate",user_terminate},
     {"sceUserServiceGetInitialUser",user_initial}, {"sceUserServiceGetLoginUserIdList",user_list},
     {"sceUserServiceGetUserName",user_name}, {"sceUserServiceGetEvent",user_event},
@@ -734,6 +779,25 @@ static const RuntimeExport exports[]={
     {"sceNpTrophyGetGameInfo",trophy_game_info}, {"sceNpTrophyGetTrophyInfo",trophy_info},
     {"sceNpTrophyGetTrophyUnlockState",trophy_unlock_state}, {"sceNpTrophyAbortHandle",trophy_release},
     {"sceNpTrophyDestroyHandle",trophy_release}, {"sceNpTrophyDestroyContext",trophy_release},
+    {"scePlayGoGetLanguageMask",playgo_get_language}, {"scePlayGoSetLanguageMask",playgo_set_language},
+    {"scePlayGoGetToDoList",playgo_get_todo}, {"scePlayGoGetEta",playgo_eta},
+    {"sceMsgDialogGetStatus",msg_status}, {"sceNpCreateRequest",np_request},
+    {"sceNpGetAccountIdA",np_signed_out}, {"sceNpGetAccountLanguageA",np_signed_out},
+    {"sceNpGetAccountCountryA",np_signed_out}, {"sceNpGetAccountDateOfBirthA",np_signed_out},
+    {"sceNpWebApiCreateContextA",np_signed_out}, {"sceNpWebApiSendRequest2",np_signed_out},
+    {"sceNpTusSetThreadParam",np_signed_out}, {"sceNpTusCreateRequest",np_signed_out},
+    {"sceNpTssGetData",np_signed_out}, {"sceNpTusDeleteRequest",np_signed_out},
+    {"sceNpTssCreateNpTitleCtxA",np_signed_out}, {"sceNpTusDeleteNpTitleCtx",np_signed_out},
+    /* No guest crash dumps, telemetry or platform sharing on Android. */
+    {"sceCoredumpRegisterCoredumpHandler",ok_void}, {"sceCoredumpWriteUserData",ok_void},
+    {"sceCoredumpAttachMemoryRegion",ok_void}, {"sceCoredumpSetUserDataType",ok_void},
+    {"sceShareUtilityInitializeEx2",ok_void}, {"sceShareUtilityAdvanceInitialize",ok_void},
+    {"sceShareUtilityAdvanceSetUploadContentData",ok_void},
+    {"sceShareUtilityOpenShareMenuDefault",np_signed_out},
+    {"sceSystemServiceGetPlatformPrivacySetting",ok_void},
+    {"sceHttpSetResolveTimeOut",ok_void}, {"sceHttpSetSendTimeOut",ok_void},
+    {"sceHttpSetResolveRetry",ok_void}, {"sceHttpSetRecvTimeOut",ok_void},
+    {"sceKernelGetGPI",ok_void},
     {"scePlayGoInitialize",playgo_init}, {"scePlayGoOpen",playgo_open}, {"scePlayGoGetChunkId",playgo_chunk_ids},
     {"scePlayGoGetLocus",playgo_locus}, {"scePlayGoSetInstallSpeed",playgo_speed},
     {"scePlayGoGetInstallSpeed",playgo_get_speed}, {"scePlayGoGetProgress",playgo_progress},

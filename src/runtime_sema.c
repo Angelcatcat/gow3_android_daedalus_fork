@@ -167,7 +167,44 @@ unsigned runtime_sema_waiters(uint32_t id) {
     pthread_mutex_unlock(&lock);
     return n;
 }
+/* PS4 POSIX sem_t is a handle. Never store a Bionic sem_t in guest memory. */
+static ABI int32_t psem_status(int32_t result) {
+    if (!result) return 0;
+    *runtime_errno()=result & 0xffff;
+    return -1;
+}
+static ABI int32_t psem_init(uint64_t *out,int shared,uint32_t n) {
+    if (!out || shared || n>INT32_MAX) return psem_status(ERR(22));
+    uint32_t id=0;
+    int r=sem_create(&id,"posix",1,n,INT32_MAX,NULL);
+    if (!r) *out=id;
+    return psem_status(r);
+}
+static ABI int32_t psem_destroy(uint64_t *p) {
+    int r=p ? sem_delete((uint32_t)*p) : ERR(22);
+    if (!r) *p=0;
+    return psem_status(r);
+}
+static ABI int32_t psem_post(uint64_t *p) { return psem_status(p ? sem_signal((uint32_t)*p,1) : ERR(22)); }
+static ABI int32_t psem_wait(uint64_t *p) { return psem_status(p ? sem_wait((uint32_t)*p,1,NULL) : ERR(22)); }
+static ABI int32_t psem_timed(uint64_t *p,const struct timespec *end) {
+    if (!p || !end || end->tv_nsec<0 || end->tv_nsec>=1000000000) return psem_status(ERR(22));
+    for (;;) {
+        struct timespec now;
+        clock_gettime(CLOCK_REALTIME,&now);
+        __int128 ns=((__int128)end->tv_sec-now.tv_sec)*1000000000+end->tv_nsec-now.tv_nsec;
+        uint32_t us=ns<=0 ? 0 : ns>UINT32_MAX*1000LL ? UINT32_MAX : (uint32_t)((ns+999)/1000);
+        int r=sem_wait((uint32_t)*p,1,&us);
+        if (r!=ERR(60) || ns<=0) return psem_status(r);
+    }
+}
 uintptr_t runtime_sema_resolve(const char *name) {
+    static const RuntimeExport posix_sem[]={
+        {"sem_init",psem_init},{"sem_post",psem_post},{"sem_wait",psem_wait},
+        {"sem_timedwait",psem_timed},{"sem_destroy",psem_destroy}
+    };
+    uintptr_t fn=RUNTIME_LOOKUP(posix_sem,name);
+    if (fn) return fn;
     if (!strcmp(name,"188x57JYp0g#libkernel")) return (uintptr_t)sem_create;
     if (!strcmp(name,"Zxa0VhQVTsk#libkernel")) return (uintptr_t)sem_wait;
     if (!strcmp(name,"4czppHBiriw#libkernel")) return (uintptr_t)sem_signal;

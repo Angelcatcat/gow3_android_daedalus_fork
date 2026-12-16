@@ -669,7 +669,23 @@ static ABI int32_t mtype_protect(const void *addr, uint64_t size, int type, int 
     (void)type; /* Host protection has no PS4 cache-type equivalent. */
     return kernel_mprotect(addr,size,prot);
 }
+/* The game reserves its own range and maps backing separately. */
+static struct { uintptr_t address; uint64_t size; } prt[4];
+static ABI int32_t set_prt(int id,void *base,uint64_t size) {
+    uintptr_t address=(uintptr_t)base;
+    if (id<0 || id>=4 || address<USER_MIN || address>=USER_MAX ||
+        address%4096 || size>USER_MAX-address) return INVALID;
+    write_lock();
+    prt[id].address=address;
+    prt[id].size=size;
+    write_unlock();
+    printf("GOW2018: PRT aperture %d, %" PRIu64 " bytes\n",id,size);
+    return 0;
+}
+/* No PS4 kernel page counters are available on Bionic. */
+static ABI int32_t no_page_stats(void) { return (int32_t)0x8002002d; }
 static const RuntimeExport exports[]={
+    {"sceKernelSetPrtAperture",set_prt},{"sceKernelGetPageTableStats",no_page_stats},
     {"sceKernelIsNeoMode",base_console}, {"sceKernelIsProspero",base_console},
     {"sceKernelSetVirtualRangeName",set_virtual_range_name},
     {"sceKernelCheckedReleaseDirectMemory",direct_release}, {"sceKernelMtypeprotect",mtype_protect},

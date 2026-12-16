@@ -399,7 +399,28 @@ static ABI int32_t posix_create(GuestThread **t,ThreadAttr **a,GuestEntry e,void
 static ABI int32_t posix_create_name(GuestThread **t,ThreadAttr **a,GuestEntry e,void *arg,const char *name) { return posix(create(t,a,e,arg,name)); }
 static ABI int32_t posix_join(GuestThread *t,void **r) { return posix(thread_join(t,r)); }
 
+static ABI int32_t guest_get_sched(GuestThread *t,int *policy,int *prio) {
+    if (!policy) return ERR(22);
+    int r=thread_get_prio(t,prio);
+    if (!r) *policy=t->attr.policy;
+    return r;
+}
+static ABI int32_t guest_set_sched(GuestThread *t,int policy,const int *prio) {
+    if (!prio || policy<1 || policy>3) return ERR(22);
+    int r=thread_set_prio(t,*prio);
+    if (!r) t->attr.policy=policy;
+    return r;
+}
+static ABI int32_t guest_posix_sched(GuestThread *t,int policy,const int *prio) {
+    return posix(guest_set_sched(t,policy,prio));
+}
 uintptr_t runtime_thread_resolve(const char *name) {
+    static const RuntimeExport schedules[]={
+        {"scePthreadGetschedparam",guest_get_sched},{"scePthreadSetschedparam",guest_set_sched},
+        {"pthread_setschedparam",guest_posix_sched}
+    };
+    uintptr_t sched=RUNTIME_LOOKUP(schedules,name);
+    if (sched) return sched;
     static const struct { const char *nid; void *fn; } table[]={
         {"aI+OeCz8xrQ#libkernel",thread_self}, {"EotR8a3ASf4#libkernel",thread_self},
         {"9BcDykPmo1I#libkernel",guest_error},

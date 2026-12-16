@@ -51,6 +51,8 @@ jobs:
           "$RUNNER_TEMP/prt"
           gcc -std=c11 -O2 -I. -Isrc -ffunction-sections -fdata-sections -Wl,--gc-sections tests/gow2018_hooks.c -pthread -o "$RUNNER_TEMP/hooks"
           "$RUNNER_TEMP/hooks"
+          gcc -std=c11 -O2 -I. -Isrc -ffunction-sections -fdata-sections -Wl,--gc-sections tests/gow2018_image.c -pthread -o "$RUNNER_TEMP/image"
+          "$RUNNER_TEMP/image"
           gcc -std=c11 -O2 -I. -Isrc -ffunction-sections -fdata-sections -Wl,--gc-sections tests/gow2018_stream.c -pthread -o "$RUNNER_TEMP/stream"
           "$RUNNER_TEMP/stream"
           bash tools/android/bionic/build_prepare.sh host

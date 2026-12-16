@@ -819,7 +819,13 @@ int main(int argc, char **argv) {
             if (!executable) fail("native function is not executable");
         }
     }
+#ifdef _WIN32
     image = allocate(round_page(size));
+#else
+    image = runtime_image_map(round_page(size));
+    if (!image) fail("GOW2018: no free image range below 2 GiB for audio handles");
+    printf("GOW2018: signed 32-bit image %p, %" PRIu64 " bytes\n",(void*)image,size);
+#endif
     if (fread(image, 1, size, f) != size || fgetc(f) != EOF) fail("incorrect memory image size");
     fclose(f);
     if (!cpu_only) {

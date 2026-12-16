@@ -389,13 +389,34 @@ static void drop_range(uintptr_t start, uintptr_t end) {
 }
 /* GOW 01.35 requests a 472 GiB PRT aperture and suggests 0x9900000000
  * for worker stacks. Track the aperture in the guest VMA tree only. Its
- * active pages include offsets through 0x3e2f000000 at startup. Place
+ * active pages include offsets through 0x3e86000000 at startup. Place
  * these below the 39-bit ceiling, above the 64 GiB arena. The Bachata
  * fixed page occupies a separate slice inside this sparse reservation. */
 #define GOW_PRT_SIZE UINT64_C(0x7600000000)
 #define GOW_PRT_BASE UINT64_C(0x2100000000)
 #define GOW_HOST_END UINT64_C(0x6000000000)
 #define GOW_SPARSE UINT64_MAX
+#ifndef _WIN32
+/* Probe the active streaming slice before returning the virtual aperture.
+ * Android may already own a page near offset 0x3e86000000 (R7). The
+ * actual page mappings still use NOREPLACE in case the layout changes. */
+static uintptr_t prt_base(uint64_t size, uint64_t alignment) {
+    uintptr_t first=find_free(GOW_PRT_BASE,size,alignment);
+    if (!first) return 0;
+    for (unsigned i=0;i<=12;++i) {
+        uintptr_t at=i ? GOW_PRT_BASE-i*UINT64_C(0x10000000) : first;
+        if (at%alignment || overlaps(at,at+size,0)) continue;
+        void *want=(void*)(at+UINT64_C(0x3dfa000000));
+        size_t span=UINT64_C(0x90000000);
+        void *p=mmap(want,span,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE|MAP_FIXED_NOREPLACE,-1,0);
+        if (p==MAP_FAILED) continue;
+        munmap(p,span);
+        if (p==want) return at;
+    }
+    return first;
+}
+#endif
+static uintptr_t prt_aperture=GOW_PRT_BASE;
 static int sparse_reservation(size_t i) {
     return i<vma_count && vmas[i].kind==KIND_RESERVED && vmas[i].phys==GOW_SPARSE;
 }
@@ -406,10 +427,11 @@ static int32_t place(void **inout, uint64_t size, int prot, int flags, uint64_t 
 #ifndef _WIN32
     if (!(flags & MAP_FIXED_FLAG)) {
         if (kind==KIND_RESERVED && size==GOW_PRT_SIZE) {
-            address=find_free(GOW_PRT_BASE,size,alignment);
+            address=prt_base(size,alignment);
             if (!address || vma_insert(vma_index(address),(Vma){address,address+size,
                     KIND_RESERVED,0,0,GOW_SPARSE,{0}})) return NO_MEMORY;
             *inout=(void *)address;
+            prt_aperture=address;
             printf("GOW2018: sparse PRT reservation %p, %" PRIu64 " bytes\n",*inout,size);
             return 0;
         }
@@ -441,8 +463,8 @@ static int32_t place(void **inout, uint64_t size, int prot, int flags, uint64_t 
             return NO_MEMORY;
         }
         static unsigned prt_log_count;
-        if (prt_log_count++<4 || (address-GOW_PRT_BASE)==UINT64_C(0x3e26000000))
-            printf("GOW2018: sparse mapping %p size=%" PRIu64 " offset=%#" PRIxPTR "\n",mapped,size,address-GOW_PRT_BASE);
+        if (prt_log_count++<4 || (address-prt_aperture)==UINT64_C(0x3e26000000))
+            printf("GOW2018: sparse mapping %p size=%" PRIu64 " offset=%#" PRIxPTR "\n",mapped,size,address-prt_aperture);
         if (mapped!=(void*)address) { munmap(mapped,size); return NO_MEMORY; }
     } else
 #endif
@@ -781,6 +803,24 @@ uintptr_t runtime_memory_resolve(const char *name) {
     if (!strcmp(name, "cQke9UuBQOk#libkernel")) return (uintptr_t)direct_unmap;
     return RUNTIME_LOOKUP(exports,name);
 }
+#ifndef _WIN32
+/* CUSA07408 01.35 audio handles point into the image's slot table.
+ * RVA 3905ba sign-extends the stored low dword before dereferencing it.
+ * Keep the whole relocated image in positive int32 space, independently
+ * of the stacks, FEX thunks and general-purpose low allocator. */
+void *runtime_image_map(size_t size) {
+    const uintptr_t limit=UINT64_C(0x80000000);
+    if (!size || size>limit) return NULL;
+    for (uintptr_t base=0x400000; base<=limit-size; base+=0x400000) {
+        void *p=mmap((void*)base,size,PROT_READ|PROT_WRITE,
+                     MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE,-1,0);
+        if (p==MAP_FAILED) continue;
+        if ((uintptr_t)p==base) return p;
+        munmap(p,size);
+    }
+    return NULL;
+}
+#endif
 /* Host-owned memory the guest can see (image, stacks, trampolines) lives in
  * [LOW_MIN, USER_MIN): PS4 code packs pointers into 40-bit fields. */
 #define LOW_MIN UINT64_C(0x0800000000)

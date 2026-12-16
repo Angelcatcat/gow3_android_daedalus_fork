@@ -51,6 +51,7 @@ private:
         case IR::Opcode::BitwiseAnd32:
         case IR::Opcode::BitwiseOr32:
         case IR::Opcode::BitwiseXor32:
+        case IR::Opcode::FindILsb32:
         case IR::Opcode::BitwiseNot32:
         case IR::Opcode::UMin32:
         case IR::Opcode::UMax32:

@@ -73,6 +73,14 @@ int main() {
     using namespace Shader;
     std::signal(SIGSEGV, [](int) { assert(runtime_fault_recover); siglongjmp(*runtime_fault_recover, 1); });
     u32 data[32]{}, flat[32]{}; data[4] = 33;
+    for (u32 i=0;i<32;++i) {
+        data[i]=i+1;
+        const u32 program[]{SrtMagic,OpImm,1u<<i,OpFindILsb32,OpCopyDyn,16,OpEnd};
+        RunSrtProgram(program,data,flat);
+        assert(flat[16]==i+1);
+    }
+    assert(FindLowestBit(0)==0xffffffffu);
+    data[4]=33;
     SrtProgram stored{{SrtMagic, OpCopyImm, 4, 16, OpEnd}, nullptr};
     NativeSrtCode native; native.function = failing; stored.native = &native;
     sigjmp_buf previous; runtime_fault_recover = &previous;
@@ -135,6 +143,16 @@ int main() {
                 self.last_srt_value = struct.unpack('<I', bytes(uc.mem_read(0x4f000 - 128, 4)))[0]
                 return list(struct.unpack('<256I', bytes(uc.mem_read(0x30000, 1024))))
 
+            # FindILsb32 indexes a descriptor table. Check all bit positions,
+            # composite masks and the no-bit sentinel before the table lookup.
+            for mask in [0, 0xffffffff, 0xf0, 0x80800000] + [1 << n for n in range(32)]:
+                expected = ((mask & -mask).bit_length() - 1) & 0xffffffff
+                run([8, mask, 21, 0x80000005, 40])
+                self.assertEqual(self.last_srt_value, expected)
+                flat = [0] * 256
+                flat[3] = mask
+                result = run([7, 3, 21, 8, 255, 14, 5, 42], flat=flat, userdata=list(range(256)))
+                self.assertEqual(result[42], expected & 255)
             # Every arithmetic opcode, including shifts >=32 and unsigned min/max.
             rng = random.Random(713)
             for opcode in range(9, 20):

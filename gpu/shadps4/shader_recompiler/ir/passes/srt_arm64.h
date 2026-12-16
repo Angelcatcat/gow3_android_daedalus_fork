@@ -9,10 +9,15 @@ namespace Shader::Arm64Srt {
 enum SrtOp : std::uint32_t {
     OpEnd, OpPushImm, OpPushDyn, OpPop, OpCopyImm, OpCopyDyn, OpUserData, OpFlat,
     OpImm, OpAdd, OpSub, OpMul, OpShl, OpShr, OpAnd, OpOr, OpXor, OpNot,
-    OpUMin, OpUMax, OpBitFieldUExtract,
+    OpUMin, OpUMax, OpBitFieldUExtract, OpFindILsb32,
 };
 constexpr std::uint32_t OpZeroed = 0x80000000u, SrtMagic = 0x42545253u;
 constexpr std::uint32_t MaxDepth = 64, MaxValues = 32;
+
+// SPIR-V FindILsb returns -1 when no bit is set, unlike CLZ(0).
+constexpr std::uint32_t FindLowestBit(std::uint32_t value) {
+    return value ? static_cast<std::uint32_t>(__builtin_ctz(value)) : 0xffffffffu;
+}
 
 // x0=user data, x1=flattened data, x2=current pointer; x3-x5 are scratch.
 // Only caller-saved registers are used. Stack layout: 64 pointers then 32 values.
@@ -80,6 +85,14 @@ inline std::vector<std::uint32_t> Compile(std::span<const std::uint32_t> program
                 imm(5, value * 4); emit(0xb8656823u);
             }
             store(3, count++);
+        } else if (op == OpFindILsb32) {
+            if (!count) return {};
+            load(3, count - 1);
+            emit(0x5ac00063u); // rbit w3, w3
+            emit(0x5ac01063u); // clz w3, w3
+            emit(0x7100807fu); // cmp w3, #32
+            emit(0x5a9f1063u); // csinv w3, w3, wzr, ne
+            store(3, count - 1);
         } else if (op == OpNot) {
             if (!count) return {};
             load(3, count - 1); emit(0x2a2303e3u); store(3, count - 1);

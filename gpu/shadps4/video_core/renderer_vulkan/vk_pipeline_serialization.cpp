@@ -35,11 +35,11 @@ namespace Serialization {
 /* You should increment versions below once corresponding serialization scheme is changed. */
 // Cached SPIR-V and descriptor layouts depend on the active Vulkan paths.
 static u32 GowShaderVersion() {
-    return 16u + u32(EmulatorSettings.IsDirectMemoryAccessEnabled()) +
+    return 20u + u32(EmulatorSettings.IsDirectMemoryAccessEnabled()) +
            2u * u32(Shader::gow_r64_image_atomics);
 }
 static constexpr u32 ShaderMetaVersion = 8u; // gow3: ImageResource::needs_native
-static constexpr u32 PipelineKeyVersion = 7u; // gow3: Info layout (ImageResource::needs_native)
+static constexpr u32 PipelineKeyVersion = 8u; // gow3: Info layout (ImageResource::needs_native)
 } // namespace Serialization
 
 namespace Vulkan {

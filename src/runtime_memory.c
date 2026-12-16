@@ -49,7 +49,7 @@ static uint64_t pool_size_bytes(void) {
 #define MAP_NO_OVERWRITE 0x80
 enum { KIND_RESERVED=1, KIND_DIRECT, KIND_FLEXIBLE };
 typedef struct { uint64_t start, size; int type, used; } Block;
-typedef struct { uintptr_t start, end; int kind, prot, type; uint64_t phys; } Vma;
+typedef struct { uintptr_t start, end; int kind, prot, type; uint64_t phys; char name[32]; } Vma;
 typedef struct {
     uintptr_t start, end; uint64_t offset; int32_t protection, memory_type;
     uint32_t flags; char name[32];
@@ -380,7 +380,7 @@ static int32_t place(void **inout, uint64_t size, int prot, int flags, uint64_t 
     if (host_map(address,size,host_prot(prot),kind==KIND_RESERVED,phys)) return NO_MEMORY;
     void *mapped=(void *)address;
     drop_range(address,address+size);
-    if (vma_insert(vma_index(address),(Vma){address,address+size,kind,prot,type,phys})) return NO_MEMORY;
+    if (vma_insert(vma_index(address),(Vma){address,address+size,kind,prot,type,phys,{0}})) return NO_MEMORY;
     if (kind==KIND_FLEXIBLE) flexible_bytes+=size;
     if (kind!=KIND_RESERVED) queue_hook(HOOK_MAP,address,size);
     *inout=mapped;
@@ -603,7 +603,7 @@ static ABI int32_t virtual_query(const void *address, int flags, VirtualQueryInf
     info->offset=v.kind==KIND_DIRECT ? v.phys : 0;
     info->protection=v.prot; info->memory_type=v.type;
     info->flags=(v.kind==KIND_FLEXIBLE ? 1u : 0) | (v.kind==KIND_DIRECT ? 2u : 0) | (v.kind!=KIND_RESERVED ? 16u : 0);
-    strcpy(info->name, v.kind==KIND_RESERVED ? "reserved" : v.kind==KIND_DIRECT ? "direct" : "flexible");
+    strcpy(info->name, v.name[0] ? v.name : v.kind==KIND_RESERVED ? "reserved" : v.kind==KIND_DIRECT ? "direct" : "flexible");
     __atomic_add_fetch(&queries,1,__ATOMIC_RELAXED);
     read_unlock();
     return 0;
@@ -643,7 +643,36 @@ static ABI int32_t batch_map2(BatchEntry *entries, int count, int *processed, in
 static ABI int32_t batch_map(BatchEntry *entries, int count, int *processed) {
     return batch_map2(entries,count,processed,MAP_FIXED_FLAG);
 }
+static ABI int32_t set_virtual_range_name(const void *address, uint64_t size, const char *name) {
+    if (!name) return (int32_t)0x8002000e;
+    size_t length=strnlen(name,32);
+    if (length>=32) return (int32_t)0x8002003f;
+    uintptr_t start=(uintptr_t)address & ~(uintptr_t)(PAGE-1);
+    if (!size || size>UINT64_MAX-(PAGE-1)) return INVALID;
+    size=align_up(size,PAGE);
+    if (start<USER_MIN || start>=USER_MAX || size>USER_MAX-start) return INVALID;
+    uintptr_t end=start+size;
+    write_lock();
+    if (!covered(start,end,1)) { write_unlock(); return INVALID; }
+    int error;
+    size_t i=carve(start,end,&error);
+    if (error) { write_unlock(); return NO_MEMORY; }
+    for (; i<vma_count && vmas[i].start<end; ++i) {
+        memset(vmas[i].name,0,sizeof(vmas[i].name));
+        memcpy(vmas[i].name,name,length);
+    }
+    write_unlock();
+    return 0;
+}
+static ABI int32_t base_console(void) { return 0; }
+static ABI int32_t mtype_protect(const void *addr, uint64_t size, int type, int prot) {
+    (void)type; /* Host protection has no PS4 cache-type equivalent. */
+    return kernel_mprotect(addr,size,prot);
+}
 static const RuntimeExport exports[]={
+    {"sceKernelIsNeoMode",base_console}, {"sceKernelIsProspero",base_console},
+    {"sceKernelSetVirtualRangeName",set_virtual_range_name},
+    {"sceKernelCheckedReleaseDirectMemory",direct_release}, {"sceKernelMtypeprotect",mtype_protect},
     {"mmap",posix_mmap}, {"msync",posix_msync},
     {"sceKernelGetDirectMemorySize",direct_size}, {"sceKernelAllocateDirectMemory",direct_allocate},
     {"sceKernelMapDirectMemory",direct_map}, {"sceKernelMapNamedDirectMemory",direct_map_named},

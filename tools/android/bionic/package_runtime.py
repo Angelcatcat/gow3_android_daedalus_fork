@@ -42,7 +42,7 @@ def main():
                                                      'ensurepip','config-3.13*','site-packages'))
         shutil.copy2(source/'python/LICENSE-Python.txt',python/'LICENSE-Python.txt')
         shutil.copytree(ROOT/'scripts',base/'scripts',ignore=shutil.ignore_patterns('__pycache__'))
-        shutil.copytree(ROOT/'patches',base/'patches')
+        (base/'patches').mkdir()
         shutil.copy2(ROOT/'tools/android/config/gow3-default.ini',base/'gow3.default.ini')
         shutil.copy2(base/'gow3.default.ini',base/'gow3.ini')
         shutil.copy2(ROOT/'tools/android/bionic/run-bionic.sh',base/'run-bionic.sh')
@@ -68,9 +68,9 @@ def main():
         jni = source/'apk-jni/arm64-v8a'
         jni.mkdir(parents=True,exist_ok=True)
         shutil.copy2(runtime/'lib/libgow3present.so',jni/'libgow3present.so')
-        manifest={'schema':1,'runtime_backend':'bionic','application_id':'com.gow3.android.bionic',
-                  'java_package':'ro.cobrabm.fexdroid','runtime_name':'daedalus-gow3-bionic-2.1.6-r4',
-                  'version':'2.1.6-daedalus.4-bionic','min_api':30,
+        manifest={'schema':1,'runtime_backend':'bionic','application_id':'com.daedalus.gow2018',
+                  'java_package':'ro.cobrabm.fexdroid','runtime_name':'daedalus-gow2018-bionic-0.1.0',
+                  'version':'0.1.0-bionic','min_api':30,
                   'driver':json.loads((ROOT/'tools/android/bionic/driver.json').read_text()),
                   'adreno7xx_driver':json.loads((ROOT/'tools/android/bionic/driver-adreno7xx.json').read_text())}
         (stage/'runtime-manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')

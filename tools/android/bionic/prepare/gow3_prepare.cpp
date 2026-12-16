@@ -232,6 +232,12 @@ std::string signature(const std::string& game) {
     // sorted keys: eboot.bin, path, sce_module/libSceFios2.prx, sce_module/libc.prx, sce_sys/param.sfo
     result += st_text[0] + ", \"path\": " + json_string(resolved) + ", \"sce_module/libSceFios2.prx\": " + st_text[2] +
               ", \"sce_module/libc.prx\": " + st_text[1] + ", \"sce_sys/param.sfo\": " + st_text[3] + "}";
+    auto jobs = path_join(game, "sce_module/libSceJobManager.prx");
+    if (is_file(jobs)) {
+        auto module = read_file(jobs);
+        result.pop_back();
+        result += ", \"jobs_sha256\": " + json_string(sha256_hex(module.view())) + "}";
+    }
     return result;
 }
 

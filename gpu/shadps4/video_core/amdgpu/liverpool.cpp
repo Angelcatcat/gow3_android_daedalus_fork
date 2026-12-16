@@ -1,6 +1,10 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#ifdef __ANDROID__
+#include <sched.h>
+#include <cstdio>
+#endif
 #include <chrono>
 #include <pthread.h>
 #ifndef _WIN32
@@ -126,6 +130,34 @@ void Liverpool::ProcessCommands() {
 
 void Liverpool::Process(std::stop_token stoken) {
     Common::SetCurrentThreadName("shadPS4:GpuCommandProcessor");
+#ifdef __ANDROID__
+    // Leave a unique fastest CPU available to the main thread. Preserve the
+    // system mask when topology is hidden, uniform, or only one CPU is allowed.
+    cpu_set_t allowed;
+    if (sched_getaffinity(0, sizeof(allowed), &allowed) == 0) {
+        int best = -1, peak = 0, ties = 0, count = 0;
+        for (int i = 0; i < CPU_SETSIZE; ++i) {
+            if (!CPU_ISSET(i, &allowed)) continue;
+            char path[100];
+            std::snprintf(path,sizeof(path),"/sys/devices/system/cpu/cpu%d/cpu_capacity",i);
+            FILE* file = std::fopen(path,"r");
+            int capacity = 0;
+            if (file) {
+                if (std::fscanf(file,"%d",&capacity) != 1) capacity = 0;
+                std::fclose(file);
+            }
+            if (capacity <= 0) { count = 0; break; }
+            ++count;
+            if (capacity > peak) { peak = capacity; ties = 1; best = i; }
+            else if (capacity == peak) ++ties;
+        }
+        if (count > 1 && ties == 1 && best >= 0) {
+            CPU_CLR(best,&allowed);
+            if (sched_setaffinity(0,sizeof(allowed),&allowed) == 0)
+                std::printf("GOW2018: GPU command processor avoids CPU %d\n",best);
+        }
+    }
+#endif
 #ifndef _WIN32
     if (clockid_t clock; pthread_getcpuclockid(pthread_self(), &clock) == 0) {
         Gow3Stats::gpu_thread_clock.store(static_cast<int>(clock));

@@ -44,7 +44,7 @@ internal class PkgInstallManager(
         const val REQUEST_UPDATE_DIRECTORY = 1011
         const val REQUEST_ALL_FILES_ACCESS = 1012
         const val REQUEST_STORAGE = 1014
-        private val TITLE_PATTERN = Regex("^CUSA[0-9]{5}$", RegexOption.IGNORE_CASE)
+        private val TITLE_PATTERN = Regex("^CUSA07408$", RegexOption.IGNORE_CASE)
     }
 
     private data class Selection(val pkg: Uri, val update: Boolean)
@@ -290,7 +290,7 @@ internal class PkgInstallManager(
         val title = Regex("(?im)^\\s*Title ID:\\s*(CUSA[0-9]{5})\\s*$")
             .find(metadata)?.groupValues?.get(1)?.uppercase()
             ?: throw IOException(localized("TITLE_ID missing from the PKG header", "TITLE_ID ausente no cabeçalho PKG"))
-        if (!TITLE_PATTERN.matches(title)) throw IOException(localized("Invalid TITLE_ID", "TITLE_ID inválido"))
+        if (!TITLE_PATTERN.matches(title)) throw IOException(localized("Expected CUSA07408", "Selecione um PKG CUSA07408"))
         if (!update && base != null && File(base, "eboot.bin").isFile &&
             ParamSfoTitle.readTitleId(File(base, "sce_sys/param.sfo")) == title)
             throw IOException(localized("Game ${title} is already installed in ${base.path}; ", "O jogo ${title} já está instalado em ${base.path}; ") +

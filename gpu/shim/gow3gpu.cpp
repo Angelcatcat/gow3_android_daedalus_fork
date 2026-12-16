@@ -16,6 +16,7 @@
 #include "video_core/renderdoc.h"
 #include <cstring>
 #include <mutex>
+#include <map>
 #include <string>
 #include <chrono>
 #include <thread>
@@ -75,6 +76,27 @@ void SymbolsResolver::AddSymbol(const char* nid, const char* library, const char
 } // namespace Core::Loader
 
 // ElfInfo's fields are private to Core::Emulator; the port fills them here.
+// Fiber stacks may be part of GPU-tracked guest allocations.
+static std::mutex fiber_mutex;
+static std::multimap<uintptr_t, uintptr_t> fiber_ranges;
+static std::atomic_bool has_fibers{};
+void Gow3KeepWritable(const void* address, uint64_t size, bool keep) {
+    const auto start = reinterpret_cast<uintptr_t>(address) & ~uintptr_t(4095);
+    const auto end = (reinterpret_cast<uintptr_t>(address)+size+4095) & ~uintptr_t(4095);
+    if (!address || !size || end <= start) return;
+    std::lock_guard lock(fiber_mutex);
+    if (keep) {
+        fiber_ranges.emplace(start,end);
+        runtime_memory_gpu_protect(start,end-start,1,1);
+    } else {
+        auto [first,last] = fiber_ranges.equal_range(start);
+        for (; first != last; ++first) if (first->second == end) {
+            fiber_ranges.erase(first);
+            break;
+        }
+    }
+    has_fibers.store(!fiber_ranges.empty());
+}
 namespace Core {
 class Emulator {
 public:
@@ -149,6 +171,19 @@ void AddressSpace::Protect(VAddr virtual_addr, u64 size, MemoryPermission perms)
     Gow3Stats::protect_calls.fetch_add(1, std::memory_order_relaxed);
     Gow3Stats::protect_pages.fetch_add(pages, std::memory_order_relaxed);
     if (!True(perms & MemoryPermission::Write)) {
+        if (has_fibers.load()) {
+            std::lock_guard lock(fiber_mutex);
+            uintptr_t cursor = virtual_addr, limit = virtual_addr + size;
+            for (auto [a,b] : fiber_ranges) {
+                if (a >= limit) break;
+                if (b <= cursor) continue;
+                if (a > cursor) runtime_memory_gpu_protect(cursor,a-cursor,True(perms & MemoryPermission::Read),0);
+                cursor = b;
+                if (cursor >= limit) return;
+            }
+            runtime_memory_gpu_protect(cursor,limit-cursor,True(perms & MemoryPermission::Read),0);
+            return;
+        }
         Gow3Stats::protect_revoke_calls.fetch_add(1, std::memory_order_relaxed);
         Gow3Stats::protect_revoke_pages.fetch_add(pages, std::memory_order_relaxed);
     }

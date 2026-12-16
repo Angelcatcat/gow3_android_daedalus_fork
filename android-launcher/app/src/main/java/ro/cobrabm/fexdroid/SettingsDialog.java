@@ -59,15 +59,13 @@ final class SettingsDialog {
     };
     // One selector for all original and newly verified in-game resolutions.
     // The PS4 original uses the "native" storage key but appears as 1080p.
-    private static final String[] RESOLUTION_VALUES={"240p","360p","424p","480p",
-        "540p","720p","900p","native","1440p","1800p","4K"};
-    private static final String[] RESOLUTION_NAMES={"240p","360p","424p","480p",
-        "540p","720p","900p","1080p","1440p","1800p","4K"};
+    private static final String[] RESOLUTION_VALUES={"540p","720p","native"};
+    private static final String[] RESOLUTION_NAMES={"540p","720p","1080p"};
     // FPS 上限只给运行时 FPS_LIMITS 的取值（gow3_graphics.h 的 FpsLimits：30/60/120/240/0）。
     // 原来还提供 40/45，但 ParseFpsLimit 把不在表里的值一律映射成 0（不限制），等于"看着限帧、
     // 实际无限"，因此删除；取值域与 my-docs/gow3/LAUNCHER.md §3.2 及 Home 页 LaunchParams.kt 对齐。
-    private static final String[] FPS_VALUES={"30","60","120","240","0"};
-    private static final String[] FPS_NAMES={"30 (the game's own)","60","120","240","Unlimited"};
+    private static final String[] FPS_VALUES={"30","60"};
+    private static final String[] FPS_NAMES={"30","60"};
     /** Snapdragon 8 Gen 2: three Cortex-A510, four Cortex-A715, one Cortex-X3. */
     private static final String[] CORE_NAMES={"Core 0 · efficiency A510 2.0 GHz","Core 1 · efficiency A510 2.0 GHz",
         "Core 2 · efficiency A510 2.0 GHz","Core 3 · performance A715 2.8 GHz","Core 4 · performance A715 2.8 GHz",
@@ -97,7 +95,7 @@ final class SettingsDialog {
                 int eq=line.indexOf('=');
                 if (eq>0 && !line.startsWith("#")) values.put(line.substring(0,eq).trim(),line.substring(eq+1).trim());
             }
-        } catch (Exception ex) { android.util.Log.e("God of War III","settings: "+ex); }
+        } catch (Exception ex) { android.util.Log.e("God of War (2018)","settings: "+ex); }
     }
     /** Changed keys replace their lines; new keys are appended. Written whole, then renamed. */
     private boolean save(Map<String,String> changed) {
@@ -113,7 +111,7 @@ final class SettingsDialog {
         File temporary=new File(file.getPath()+".tmp");
         try (Writer w=new OutputStreamWriter(new FileOutputStream(temporary),"UTF-8")) {
             for (String line:out) w.write(line+"\n");
-        } catch (Exception ex) { android.util.Log.e("God of War III","settings: "+ex); return false; }
+        } catch (Exception ex) { android.util.Log.e("God of War (2018)","settings: "+ex); return false; }
         return temporary.renameTo(file);
     }
 
@@ -187,7 +185,7 @@ final class SettingsDialog {
 
         heading(box,"Render resolution");
         final RadioGroup resolutions=choices(box,RESOLUTION_NAMES,
-            indexOf(RESOLUTION_VALUES,canonicalResolution(get("render_resolution","720p")),5));
+            indexOf(RESOLUTION_VALUES,canonicalResolution(get("render_resolution","720p")),1));
         final TextView nativeNote=new TextView(activity);
         nativeNote.setText(UiText.get(activity, "Choose the game rendering resolution. Changes apply after restart."));
         nativeNote.setTextSize(13); nativeNote.setAlpha(0.7f); box.addView(nativeNote);
@@ -229,7 +227,7 @@ final class SettingsDialog {
         // （gow3.ini 的 engine_fps），本弹窗不写 engine_fps，实际帧率仍受 PresentLimit 的引擎
         // 速率约束；Home 页 LaunchParams.kt 的 fps_limit 同此。
         heading(box,"FPS limit");
-        final RadioGroup fpsLimit=choices(box,FPS_NAMES,indexOf(FPS_VALUES,get("fps_limit","30"),0));
+        final RadioGroup fpsLimit=choices(box,FPS_NAMES,indexOf(FPS_VALUES,get("fps_limit","60"),1));
         TextView fpsNote=new TextView(activity); fpsNote.setTextSize(13); fpsNote.setAlpha(0.7f);
         fpsNote.setText(UiText.get(activity, "Above 30 uses the community frame-rate patch (game timing follows the real frame time)."));
         box.addView(fpsNote);
@@ -353,7 +351,7 @@ final class SettingsDialog {
             box.addView(note);
         }
         TextView restartNote=new TextView(activity); restartNote.setTextSize(13); restartNote.setAlpha(0.7f);
-        restartNote.setText(UiText.get(activity, "For God of War III 1.09 offline play. They switch at once, while you play."));
+        restartNote.setText(UiText.get(activity, "For God of War (2018) 1.35 offline play. They switch at once, while you play."));
         restartNote.setPadding(0,dp(8),0,0);
         box.addView(restartNote);
         ScrollView scroll=new ScrollView(activity); scroll.addView(box);
@@ -375,7 +373,7 @@ final class SettingsDialog {
         File temporary=new File(state.getPath()+".tmp");
         try (Writer w=new OutputStreamWriter(new FileOutputStream(temporary),"UTF-8")) {
             w.write((health ? "1" : "0")+(items ? "1" : "0")+"\n");
-        } catch (Exception ex) { android.util.Log.e("God of War III","cheats: "+ex); return false; }
+        } catch (Exception ex) { android.util.Log.e("God of War (2018)","cheats: "+ex); return false; }
         return temporary.renameTo(state);
     }
      */

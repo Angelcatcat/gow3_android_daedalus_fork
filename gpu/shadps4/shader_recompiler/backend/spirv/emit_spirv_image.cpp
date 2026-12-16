@@ -286,6 +286,13 @@ void EmitImageWrite(EmitContext& ctx, IR::Inst* inst, u32 handle, Id coords, Id 
         image_ptr = ctx.OpAccessChain(single_image_ptr_type, image_ptr, std::array{lod});
     }
     const Id image = ctx.OpLoad(texture.image_type, image_ptr);
+#ifdef __ANDROID__
+    // GOW 2018: prevent NaNs from propagating between compute passes.
+    if (!texture.is_integer && ctx.sw_stage == SwStage::Compute) {
+        const Id invalid = ctx.OpIsNan(ctx.U1[4], color);
+        color = ctx.OpSelect(ctx.F32[4], invalid, ctx.ConstF32(0.f, 0.f, 0.f, 0.f), color);
+    }
+#endif
     const Id texel = texture.is_integer ? ctx.OpBitcast(color_type, color) : color;
     ctx.OpImageWrite(image, coords, texel, operands.mask, operands.operands);
 }

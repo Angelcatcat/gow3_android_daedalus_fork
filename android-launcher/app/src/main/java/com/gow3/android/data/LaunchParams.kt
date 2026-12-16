@@ -70,17 +70,9 @@ internal object LaunchParams {
             key = "render_resolution", labelRes = R.string.param_render_resolution,
             groupRes = R.string.param_group_display,
             options = listOf(
-                LaunchOption("240p", R.string.param_resolution_240),
-                LaunchOption("360p", R.string.param_resolution_360),
-                LaunchOption("424p", R.string.param_resolution_424),
-                LaunchOption("480p", R.string.param_resolution_480),
                 LaunchOption("540p", R.string.param_resolution_540),
                 LaunchOption("720p", R.string.param_resolution_720),
-                LaunchOption("900p", R.string.param_resolution_900),
                 LaunchOption("native", R.string.param_resolution_original),
-                LaunchOption("1440p", R.string.param_resolution_1440),
-                LaunchOption("1800p", R.string.param_resolution_1800),
-                LaunchOption("4K", R.string.param_resolution_4k),
             ),
             defaultValue = "720p",
             descriptionRes = R.string.param_render_resolution_desc,
@@ -101,25 +93,10 @@ internal object LaunchParams {
             options = listOf(
                 LaunchOption("30", R.string.param_option_30),
                 LaunchOption("60", R.string.param_option_60),
-                LaunchOption("120", R.string.param_option_120),
-                LaunchOption("240", R.string.param_option_240),
-                LaunchOption("0", R.string.param_option_unlimited),
             ),
             // 移动端优化默认值：以 60 封顶，避免无限帧率导致发热与耗电。
             // 与 tools/android/config/gow3-default.ini 保持一致。
             defaultValue = "60",
-        ),
-        LaunchParam(
-            key = "engine_fps", labelRes = R.string.param_engine_fps, groupRes = R.string.param_group_performance,
-            options = listOf(
-                LaunchOption("60", R.string.param_option_engine_60),
-                LaunchOption("120", R.string.param_option_120),
-                LaunchOption("240", R.string.param_option_240),
-            ),
-            // 移动端优化默认值：游戏原生引擎速度，最稳定、最省电。
-            // 与 tools/android/config/gow3-default.ini 保持一致。
-            defaultValue = "60",
-            descriptionRes = R.string.param_desc_engine_fps,
         ),
         LaunchParam(
             key = "vsync", labelRes = R.string.param_vsync, groupRes = R.string.param_group_performance,
@@ -135,27 +112,14 @@ internal object LaunchParams {
             options = listOf(
                 LaunchOption("1", R.string.param_option_frames_1),
                 LaunchOption("2", R.string.param_option_frames_2),
-                LaunchOption("0", R.string.param_option_unlimited),
             ),
             defaultValue = "2",
             descriptionRes = R.string.param_desc_frames_queued,
         ),
         LaunchParam(
-            key = "skip_network_choice", labelRes = R.string.param_offline_start, groupRes = R.string.param_group_startup,
-            options = listOf(
-                LaunchOption("0", R.string.param_option_off),
-                LaunchOption("1", R.string.param_option_on),
-            ),
-            defaultValue = "1",
-        ),
-        LaunchParam(
-            key = "debug_camera", labelRes = R.string.param_free_camera, groupRes = R.string.param_group_startup,
-            options = listOf(
-                LaunchOption("0", R.string.param_option_off),
-                LaunchOption("1", R.string.param_option_on),
-            ),
-            defaultValue = "0",
-            descriptionRes = R.string.param_desc_free_camera,
+            key = "gow2018_low", labelRes = R.string.gow2018_low, groupRes = R.string.param_group_display,
+            options = listOf(LaunchOption("0", R.string.param_option_off),
+                LaunchOption("1", R.string.param_option_on)), defaultValue = "0",
         ),
     )
 

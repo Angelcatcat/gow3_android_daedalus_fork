@@ -1,0 +1,43 @@
+import itertools
+import os
+from pathlib import Path
+import struct
+import unittest
+from scripts import gow2018 as g
+
+class Profile(unittest.TestCase):
+    def test_options(self):
+        for fps,mode,low in itertools.product(('30','60'),('native','720p','540p'),('0','1')):
+            writes=list(g.plan(fps,mode,low))
+            self.assertEqual(len(writes), (fps=='60')+8*(mode!='native')+2*int(low))
+            used=set()
+            for at,old,new in writes:
+                self.assertEqual(len(old),len(new))
+                self.assertNotEqual(old,new)
+                data=range(at,at+len(old))
+                self.assertTrue(used.isdisjoint(data))
+                used.update(data)
+            self.assertEqual(g.SITE in used,fps=='60')
+    def test_invalid(self):
+        for values in [('120','native','0'),('30','4K','0'),('30','native','2')]:
+            with self.assertRaises(ValueError):
+                list(g.plan(*values))
+        with self.assertRaises(ValueError):
+            g.verify(Path(__file__))
+
+    @unittest.skipUnless(os.getenv('GOW2018_GAME'),'requires local game and prepared directory')
+    def test_actual_files(self):
+        game=Path(os.environ['GOW2018_GAME'])
+        out=Path(os.environ['GOW2018_OUT'])
+        for args in itertools.product(('30','60'),('native','720p','540p'),('0','1')):
+            g.build(game,out,*args)
+            data=(out/'patches.bin').read_bytes()
+            magic,base,count=struct.unpack_from('<8sQQ',data)
+            self.assertEqual((magic,base,count),(b'G3PATCH2',0,len(list(g.plan(*args)))))
+            pos=24
+            for at,old,new in g.plan(*args):
+                self.assertEqual(struct.unpack_from('<QQ',data,pos),(at,len(new)))
+                pos+=16
+                self.assertEqual(data[pos:pos+len(new)],new)
+                pos+=len(new)
+            self.assertEqual(pos,len(data))

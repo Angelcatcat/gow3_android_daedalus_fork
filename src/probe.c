@@ -850,7 +850,7 @@ int main(int argc, char **argv) {
         }
         memcpy(image + relocs[i].target, &value, 8);
     }
-    if (check_imports) {
+    if (check_imports || getenv("GOW2018_IMPORT_LOG")) {
         /* Lists every import the game would stop at, without running it (needs the GPU
          * library: without --cpu-only its symbols are registered above). */
         unsigned char *checked=calloc(import_count ? import_count : 1,1);
@@ -866,7 +866,8 @@ int main(int argc, char **argv) {
         }
         printf("Imports: %" PRIu64 " missing\n",missing);
         fflush(NULL);
-        _exit(missing ? 1 : 0); /* no destructors: GPU threads are running */
+        free(checked);
+        if (check_imports) _exit(missing ? 1 : 0); /* no destructors: GPU threads are running */
     }
     if (patch_file) apply_patches(patch_file, segments, ns, relocs, nr);
 #if defined(GUEST_CPU_NATIVE)

@@ -32,7 +32,7 @@ def validate_payload(payload, expected_hash):
                     'gow3port/arm64/lib/libgow3present.so','gow3port/arm64/lib/libc++_shared.so',
                     'gow3port/arm64/python/bin/python3.13',
                     'gow3port/arm64/python/lib/libpython3.13.so',
-                    'gow3port/scripts/patches.py','gow3port/scripts/game_update.py',
+                    'gow3port/scripts/gow2018.py','gow3port/scripts/game_update.py',
                     'gow3port/scripts/launch_env.py','gow3port/gow3.default.ini']
         for name in required:
             if name not in members or not members[name].isfile():
@@ -43,7 +43,7 @@ def validate_payload(payload, expected_hash):
                     raise ValueError(f'Runtime executable bit missing: {name}')
         identity = json.load(archive.extractfile('runtime-manifest.json'))
         if (identity.get('schema'),identity.get('runtime_backend'),identity.get('application_id')) != (
-                1,'bionic','com.gow3.android.bionic'):
+                1,'bionic','com.daedalus.gow2018'):
             raise ValueError('Wrong Bionic runtime identity')
         for key, directory in [('driver', 'gen8'), ('adreno7xx_driver', 'adreno7xx')]:
             spec = identity[key]
@@ -59,8 +59,8 @@ def main():
     p.add_argument('--aapt',required=True)
     a=p.parse_args()
     badging=subprocess.check_output([a.aapt,'dump','badging',str(a.apk)],text=True)
-    for expected in ["name='com.gow3.android.bionic'","sdkVersion:'30'","targetSdkVersion:'28'",
-                     "native-code: 'arm64-v8a'","versionName='2.1.6-daedalus.4-bionic'"]:
+    for expected in ["name='com.daedalus.gow2018'","sdkVersion:'30'","targetSdkVersion:'28'",
+                     "native-code: 'arm64-v8a'","versionName='0.1.0-bionic'"]:
         if expected not in badging:raise ValueError('APK identity mismatch: '+expected)
     with zipfile.ZipFile(a.apk) as apk:
         apk.getinfo('lib/arm64-v8a/libgow3present.so')

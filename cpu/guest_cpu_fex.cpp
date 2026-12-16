@@ -3,6 +3,7 @@
 // guest CPU state. Host functions are reached from the guest through stubs that end in `syscall`
 // (dispatched by HandleSyscall below); guest functions are called with Context::HandleCallback.
 #include "guest_cpu.h"
+#include "fiber_registers.h"
 
 #include <Common/Config.h>
 #include <Common/HostFeatures.h>
@@ -38,6 +39,7 @@
 #include <ucontext.h>
 #include <unistd.h>
 
+
 extern char** environ;
 
 // cpu/host_call_arm64.S: calls `fn` with AAPCS64 arguments from `args`, stores x0, x1, v0, v1.
@@ -54,6 +56,10 @@ struct HostResult {
 extern "C" void gow3cpu_host_call(void* fn, const HostArgs* args, HostResult* result);
 static_assert(offsetof(HostArgs, stack_count) == 64 && offsetof(HostArgs, stack) == 72 && offsetof(HostArgs, v) == 80);
 static_assert(offsetof(HostResult, v) == 16);
+
+struct GuestFiberCpuState {
+    FEXCore::Core::CPUState state;
+};
 
 namespace {
 using FEXCore::Core::CPUState;
@@ -109,6 +115,9 @@ struct GuestThread {
     unsigned depth;
 };
 thread_local GuestThread* self;
+thread_local GuestFiberCpuState* pending_fiber_switch = nullptr;
+thread_local void (*pending_fiber_release)(void*) = nullptr;
+thread_local void* pending_fiber_previous = nullptr;
 std::mutex threads_lock;
 std::vector<GuestThread*> threads;
 
@@ -201,7 +210,23 @@ public:
                 Fatal("call of an unregistered host stub", rip);
             }
             CallHost(s, fn);
-            s.rip = rip + 2;
+            // A libSceFiber callback may resume another suspended x86-64
+            // continuation. Apply guest registers only after the AAPCS callback
+            // has returned, so CallHost cannot clobber the selected registers.
+            if (pending_fiber_switch) {
+                auto* destination = pending_fiber_switch;
+                pending_fiber_switch = nullptr;
+                auto release = pending_fiber_release;
+                auto previous = pending_fiber_previous;
+                pending_fiber_release = nullptr;
+                pending_fiber_previous = nullptr;
+                RestoreFiberRegisters(s, destination->state);
+                // Publish Idle only once neither the callback nor dispatcher
+                // can touch the old continuation. Another worker may take it.
+                if (release) release(previous);
+            } else {
+                s.rip = rip + 2;
+            }
             return;
         }
         for (size_t i = 0, n = hook_count.load(std::memory_order_acquire); i < n; ++i) {
@@ -314,8 +339,6 @@ void guest_cpu_init(void* (*map)(size_t size, int prot)) {
     }();
     FEXCore::Config::Set(FEXCore::Config::CONFIG_DYNAMICL1CACHE,
                          dynamic_l1 ? "1" : "0");
-    std::printf("GOW3_FEX_CACHE dynamic_l1=%d disk_cache=unchanged tso=unchanged\n",
-                int(dynamic_l1));
     const auto features = FEX::FetchHostFeatures();
     wide_xmm = features.SupportsAVX && features.SupportsSVE256;
     ctx = FEXCore::Context::Context::CreateNewContext(features).release();
@@ -351,6 +374,56 @@ void guest_cpu_code(uintptr_t base, size_t size) {
     std::unique_lock lock(code_lock);
     code_ranges.emplace_back(base, size);
 }
+
+GuestFiberCpuState* guest_cpu_fiber_create(void) {
+    return new GuestFiberCpuState {};
+}
+
+void guest_cpu_fiber_save(GuestFiberCpuState* target) {
+    if (!target || !self || !self->depth) Fatal("fiber save outside a guest callback");
+    auto& state = self->thread->CurrentFrame->State;
+    std::memcpy(&target->state, &state, sizeof(state));
+    // A guest call to our host HLE enters through an x86 syscall stub.
+    // The continuation starts at the stub's RET, not its SYSCALL.
+    target->state.rip += 2;
+    target->state.gregs[FEXCore::X86State::REG_RAX] = 0;
+}
+
+void guest_cpu_fiber_entry(GuestFiberCpuState* target, uintptr_t entry, uintptr_t stack_top,
+                           uint64_t arg0, uint64_t arg1, void* returned, int reset_fpu) {
+    if (!target || !entry || !stack_top || !returned) Fatal("invalid guest fiber entry");
+    guest_cpu_fiber_save(target);
+    auto& state = target->state;
+    const uintptr_t sp = (stack_top & ~uintptr_t(15)) - 8;
+    *reinterpret_cast<uint64_t*>(sp) = guest_cpu_host_function(returned);
+    state.gregs[FEXCore::X86State::REG_RSP] = sp;
+    state.gregs[FEXCore::X86State::REG_RBP] = 0;
+    state.gregs[FEXCore::X86State::REG_RDI] = arg0;
+    state.gregs[FEXCore::X86State::REG_RSI] = arg1;
+    state.gregs[FEXCore::X86State::REG_RAX] = 0;
+    state.rip = entry;
+    if (reset_fpu) {
+        state.FCW = 0x037f;
+        state.mxcsr = 0x9fc0;
+    }
+}
+
+void guest_cpu_fiber_switch(GuestFiberCpuState* target, void (*release)(void*), void* previous) {
+    if (!target || !self || !self->depth) Fatal("invalid fiber context switch");
+    if (pending_fiber_switch) Fatal("nested fiber switch");
+    pending_fiber_release = release;
+    pending_fiber_previous = previous;
+    pending_fiber_switch = target;
+}
+
+void guest_cpu_fiber_dispose(GuestFiberCpuState* target) {
+    delete target;
+}
+
+uint64_t guest_cpu_fiber_frame_pointer(const GuestFiberCpuState* state) {
+    return state ? state->state.gregs[FEXCore::X86State::REG_RBP] : 0;
+}
+
 
 uintptr_t guest_cpu_host_function(void* fn) {
     std::lock_guard lock(stub_lock);

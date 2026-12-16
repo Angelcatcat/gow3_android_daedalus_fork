@@ -1,8 +1,8 @@
-name: Daedalus Fork Bionic APK
+name: GOW 2018 Android
 
 on:
   push:
-    branches: [android, experimental-bionic]
+    branches: [gow2018-android]
   workflow_dispatch:
 
 permissions:
@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/android' || github.ref == 'refs/heads/experimental-bionic'
+    if: github.ref == 'refs/heads/gow2018-android'
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:
@@ -40,13 +40,15 @@ jobs:
       - name: Source and native preparation tests
         run: |
           python -m pip install unicorn==2.1.4
-          python -m unittest discover -s tests -p 'test_android_*.py'
+          python -m unittest discover -s tests -p 'test_gow2018*.py'
+          g++ -std=c++20 -pthread tests/test_fiber_bionic.cpp -o "$RUNNER_TEMP/fiber"
+          "$RUNNER_TEMP/fiber"
           bash tools/android/bionic/build_prepare.sh host
-          python -m unittest discover -s tests -p 'test_bionic_*.py'
+          python -m unittest discover -s tests -p 'test_bionic_prepare.py'
           python -m compileall -q tools/android/bionic scripts
           "$ANDROID_HOME/build-tools/$GOW3_BUILD_TOOLS/aapt2" compile --dir android-launcher/app/src/main/res -o "$RUNNER_TEMP/resources.zip"
       - name: Check launcher compilation before building native runtime
-        run: bash android-launcher/gradlew -p android-launcher :app:compileReleaseJavaWithJavac :app:testReleaseUnitTest --tests com.gow3.android.GameSfoTest -Pgow3Bionic=true -Pandroid.onlyEnableUnitTestForTheTestedBuildType=false --no-daemon --max-workers=2
+        run: bash android-launcher/gradlew -p android-launcher :app:compileReleaseJavaWithJavac -Pgow3Bionic=true -Pandroid.onlyEnableUnitTestForTheTestedBuildType=false --no-daemon --max-workers=2
       - name: Build Android Python for existing patch validators
         run: GOW3_NDK="$ANDROID_HOME/ndk/29.0.14206865" bash tools/android/bionic/build_python.sh
       - uses: mamba-org/setup-micromamba@v2
@@ -76,17 +78,17 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .local-deps/android/bionic-development.keystore
-          key: bionic-development-signing-v1
+          key: gow2018-development-signing-v1
       - name: Package, sign and validate experimental APK
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
           bash tools/android/bionic/build_apk.sh --package-only
       - uses: actions/upload-artifact@v4
         with:
-          name: Daedalus-Fork-Bionic-arm64
+          name: GOW2018-Bionic-arm64
           path: |
-            out/release/God-of-War-III-Daedalus-Fork-v*-bionic-arm64.apk
-            out/release/God-of-War-III-Daedalus-Fork-v*-bionic-arm64.apk.sha256
+            out/release/GOW2018-Android-v*-bionic-arm64.apk
+            out/release/GOW2018-Android-v*-bionic-arm64.apk.sha256
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: failure()

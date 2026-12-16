@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Gow3Launcher</string>
+    <string name="app_name">GOW 2018</string>
 
     <!-- 品牌与关键动作按钮：双语同值，不翻译 -->
-    <string name="title_god_of_war_iii">GOD OF WAR III</string>
+    <string name="title_god_of_war_iii">GOD OF WAR (2018)</string>
     <string name="title_remastered">REMASTERED</string>
     <string name="launch_button">LAUNCH</string>
     <string name="start_game_button">START GAME</string>
@@ -23,7 +23,7 @@
     <string name="game_folder_hint">点击选择其他目录</string>
     <string name="update_folder_label">升级补丁目录</string>
     <string name="update_folder_not_set">未设置（使用游戏目录原样）</string>
-    <string name="update_folder_description">可选：游戏的升级（补丁）目录，例如 CUSA01740-patch。启动时叠加到游戏上。</string>
+    <string name="update_folder_description">可选：游戏的升级（补丁）目录，例如 CUSA07408-patch。启动时叠加到游戏上。</string>
     <string name="change_button">更改  ›</string>
     <string name="launch_parameters_footer">改动会立即保存到 gow3.ini，并在下次启动时生效。</string>
     <string name="param_group_display">显示</string>
@@ -70,7 +70,7 @@
     <!-- 帧生成卡片 -->
 
     <!-- About 页 -->
-    <string name="about_title">God of War III Android</string>
+    <string name="about_title">God of War (2018) Android</string>
     <string name="about_version_fmt">版本 %1$s</string>
     <string name="about_description">一个通过模拟将《战神 III 重制版》体验带到 Android 的社区启动器。</string>
     <string name="about_third_party_licenses">第三方许可</string>
@@ -142,7 +142,7 @@
     <string name="save_archive_unsafe_path_fmt">归档包含非法路径：%1$s</string>
     <string name="save_archive_duplicate_fmt">归档包含重复路径：%1$s</string>
     <string name="save_archive_wrong_layout_fmt">归档结构不是存档布局：%1$s</string>
-    <string name="save_archive_title_fmt">归档标题与 God of War III（%2$s）不匹配：%1$s</string>
+    <string name="save_archive_title_fmt">归档标题与 God of War (2018)（%2$s）不匹配：%1$s</string>
 
     <!-- 游戏目录管理器 -->
     <string name="storage_permission_title">需要存储权限</string>
@@ -157,10 +157,11 @@
     <string name="folder_eyebrow_update">游戏升级补丁</string>
     <string name="folder_title_game">选择你的游戏目录</string>
     <string name="folder_title_update">选择游戏升级补丁目录</string>
-    <string name="folder_message_update">可选：游戏的升级（补丁）目录，例如 CUSA01740-patch。启动时它的 eboot.bin 与 sce_sys 会叠加到游戏上；游戏文件不会被改动。留空则使用游戏目录原样。</string>
-    <string name="folder_message_game">选择解压后的《战神 III》目录（例如 CUSA01740）或其父目录。所选位置必须包含 eboot.bin。</string>
+    <string name="folder_message_update">可选：游戏的升级（补丁）目录，例如 CUSA07408-patch。启动时它的 eboot.bin 与 sce_sys 会叠加到游戏上；游戏文件不会被改动。留空则使用游戏目录原样。</string>
+    <string name="folder_message_game">选择解压后的《战神 III》目录（例如 CUSA07408）或其父目录。所选位置必须包含 eboot.bin。</string>
     <string name="folder_current_selection_fmt">\n\n当前选择：\n%1$s</string>
     <string name="folder_choose_update">选择升级补丁目录</string>
     <string name="folder_choose_game">选择游戏目录</string>
     <string name="no_folder_picker_fmt">没有目录选择器：%1$s</string>
+    <string name="gow2018_low">Disable TAA and sharpening</string>
 </resources>

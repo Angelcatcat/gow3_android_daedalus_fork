@@ -30,6 +30,8 @@ void runtime_start(uint64_t capabilities);
 uintptr_t runtime_resolve(const char *name, int is_data);
 void runtime_report(void);
 void runtime_finalize(void *dso);
+uintptr_t runtime_evf_resolve(const char *name);
+uintptr_t runtime_fiber_resolve(const char *name);
 uintptr_t runtime_mutex_resolve(const char *name);
 void runtime_mutex_report(void);
 uintptr_t runtime_memory_resolve(const char *name);

@@ -115,7 +115,7 @@ internal object GameSfo {
             base + update else base
         val supported = values?.get("SUPPORTED_LANGUAGES")?.toLongOrNull()
         val preferred = when (values?.get("TITLE_ID")?.trim()?.uppercase(java.util.Locale.ROOT)) {
-            "CUSA01623" -> 17 // Brazilian Portuguese
+            "CUSA07408" -> 17 // Brazilian Portuguese
             "CUSA01715", "CUSA01725" -> 7 // Portuguese (Portugal)
             else -> if (supported != null && supported and (1L shl 7) != 0L) 7 else 17
         }

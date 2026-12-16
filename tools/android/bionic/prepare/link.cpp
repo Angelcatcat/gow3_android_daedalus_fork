@@ -47,7 +47,7 @@ void put_q(Bytes& image, u64 target, u64 v) { std::memcpy(image.data() + target,
 }  // namespace
 
 void link_modules(const std::string& game, const std::string& out_dir, Boot& boot) {
-    static const char* const DEFAULT_MODULES[] = {"libc.prx", "libSceFios2.prx"};
+    static const char* const DEFAULT_MODULES[] = {"libc.prx", "libSceFios2.prx", "libSceJobManager.prx"};
     Module main;
     {
         MappedFile f = read_file(path_join(game, "eboot.bin"));
@@ -104,7 +104,12 @@ void link_modules(const std::string& game, const std::string& out_dir, Boot& boo
     u64 tls_module = 2;
     for (const char* filename : DEFAULT_MODULES) {
         std::string fname = filename;
-        MappedFile f = read_file(path_join(path_join(game, "sce_module"), fname));
+        auto file = path_join(path_join(game, "sce_module"), fname);
+        if (fname == "libSceJobManager.prx" && !is_file(file)) {
+            std::puts("GOW2018: libSceJobManager.prx absent; job imports may stop execution");
+            continue;
+        }
+        MappedFile f = read_file(file);
         Module m = read_module(f.view());
         f.close();
         std::vector<Phdr> loads;

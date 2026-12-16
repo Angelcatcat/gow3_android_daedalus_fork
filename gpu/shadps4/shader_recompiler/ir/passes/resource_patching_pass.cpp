@@ -385,7 +385,7 @@ static bool HasAppendBufferLaneOffset(const IR::Inst& vx) {
         }
         if (user->GetOpcode() == IR::Opcode::IAdd32 || user->GetOpcode() == IR::Opcode::ISub32) {
             auto vz = user->Arg(1 - operand);
-            auto [vy, is_hi] = IsMbcntWithExec(vz, exec);
+            const auto vy = IsMbcntWithExec(vz, false, exec);
             if (!vy.IsEmpty() && !vy.IsImmediate()) {
                 return true;
             }

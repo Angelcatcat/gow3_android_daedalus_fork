@@ -309,14 +309,37 @@ static ABI int32_t posix_key_create(uint32_t *k,KeyDestructor d) { int32_t r=key
 static ABI int32_t posix_key_delete(uint32_t k) { int32_t r=key_delete(k); return r ? r&0xffff : 0; }
 static ABI int32_t posix_key_set(uint32_t k,void *v) { int32_t r=key_set(k,v); return r ? r&0xffff : 0; }
 
+/* No sanitizer allocator overrides are installed in this runtime. */
+static ABI uintptr_t no_sanitizer(void) { return 0; }
+#ifndef _WIN32
+#include <sys/mman.h>
+#endif
+typedef struct { uint64_t size; uint32_t flags,segments; uint64_t *mask,*states; } HeapTrace;
+static pthread_once_t heap_once=PTHREAD_ONCE_INIT;
+static uint64_t *heap_slots;
+static void heap_init(void) {
+    heap_slots=runtime_low_map(65*sizeof(uint64_t),PROT_READ|PROT_WRITE);
+    if (!heap_slots) { fputs("STOP: cannot allocate libc heap slots\n",stderr); exit(21); }
+}
+static ABI void heap_trace(HeapTrace *out) {
+    if (!out || out->size<sizeof(*out)) return;
+    pthread_once(&heap_once,heap_init);
+    out->segments=0;
+    out->mask=heap_slots;
+    out->states=heap_slots+1;
+}
 static const RuntimeExport exports[]={
+    {"sceLibcHeapGetTraceInfo",heap_trace},
+    {"sceKernelGetSanitizerMallocReplaceExternal",no_sanitizer},
+    {"sceKernelGetSanitizerNewReplaceExternal",no_sanitizer},
+    {"sceKernelIsAddressSanitizerEnabled",no_sanitizer},
     {"sceKernelClockGettime",kernel_clock_gettime}, {"clock_gettime",posix_clock_gettime},
     {"clock_getres",posix_clock_getres},
     {"sceKernelGetProcessTime",process_time}, {"sceKernelGetProcessTimeCounter",process_time_counter},
     {"sceKernelGetProcessTimeCounterFrequency",process_time_frequency},
     {"sceKernelReadTsc",read_tsc}, {"sceKernelGetTscFrequency",tsc_frequency},
     {"sceKernelUsleep",kernel_usleep}, {"usleep",posix_usleep}, {"sleep",posix_sleep},
-    {"nanosleep",posix_nanosleep}, {"sceKernelNanosleep",kernel_nanosleep},
+    {"_nanosleep",posix_nanosleep}, {"nanosleep",posix_nanosleep}, {"sceKernelNanosleep",kernel_nanosleep},
     {"sceKernelGettimezone",kernel_gettimezone}, {"gettimeofday",posix_gettimeofday},
     {"sceKernelGettimeofday",kernel_gettimeofday},
     {"time",posix_time},

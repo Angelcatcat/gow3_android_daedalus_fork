@@ -276,6 +276,45 @@ static void set_host_name(const char *name) {
 #define exit_setjmp(t) setjmp((t)->exit_jump)
 #define exit_longjmp(t) longjmp((t)->exit_jump,1)
 #endif
+/* libc.prx registers guest code pointers before starting any workers. */
+static uintptr_t thread_dtors, atexit_count, atexit_report;
+static ABI void register_dtors(uintptr_t fn) {
+    __atomic_store_n(&thread_dtors,fn,__ATOMIC_RELEASE);
+    puts("GOW2018: registered libc thread destructors");
+}
+static ABI void register_count(uintptr_t fn) { __atomic_store_n(&atexit_count,fn,__ATOMIC_RELEASE); }
+static ABI void register_report(uintptr_t fn) { __atomic_store_n(&atexit_report,fn,__ATOMIC_RELEASE); }
+void runtime_main_stack(unsigned char *base,size_t size) {
+    GuestThread *t=runtime_thread_current();
+    pthread_mutex_lock(&lock);
+    t->guest_stack=base;
+    t->guest_stack_size=size;
+    pthread_mutex_unlock(&lock);
+}
+static ABI int32_t is_stack(uintptr_t addr,uintptr_t *start,uintptr_t *end) {
+    uintptr_t lo=0,hi=0;
+    pthread_mutex_lock(&lock);
+    for (GuestThread *t=threads;t;t=t->next) {
+        uintptr_t base=(uintptr_t)t->guest_stack;
+        if (!t->finished && base && addr-base<t->guest_stack_size) {
+            lo=base;
+            hi=base+t->guest_stack_size;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&lock);
+    if (start) *start=lo;
+    if (end) *end=hi;
+    return 0;
+}
+static ABI int32_t get_thread_name(GuestThread *t,char *dst) {
+    if (!find_thread(t)) return ERR(3);
+    if (!dst) return ERR(22);
+    pthread_mutex_lock(&lock);
+    snprintf(dst,sizeof(t->name),"%s",t->name);
+    pthread_mutex_unlock(&lock);
+    return 0;
+}
 static void *host_start(void *p) {
     GuestThread *t=p;
     attach(t);
@@ -286,6 +325,11 @@ static void *host_start(void *p) {
     const uint64_t argument=(uint64_t)(uintptr_t)t->argument;
     if (!exit_setjmp(t)) t->result=(void *)(uintptr_t)guest_cpu_call((uintptr_t)t->entry,1,&argument);
     else guest_cpu_abandon();
+    uintptr_t dtors=__atomic_load_n(&thread_dtors,__ATOMIC_ACQUIRE);
+    if (dtors) {
+        if (!exit_setjmp(t)) guest_cpu_call(dtors,0,NULL);
+        else guest_cpu_abandon();
+    }
     runtime_thread_keys_cleanup();
     guest_cpu_thread_end();
     pthread_mutex_lock(&lock); t->finished=1; ++exited; pthread_mutex_unlock(&lock);
@@ -382,7 +426,9 @@ static ABI int32_t thread_get_affinity(GuestThread *t,uint64_t *mask) {
 static ABI int32_t thread_rename(GuestThread *t,const char *name) {
     if (!find_thread(t)) return ERR(3);
     if (!name) return ERR(22);
+    pthread_mutex_lock(&lock);
     snprintf(t->name,sizeof(t->name),"%s",name);
+    pthread_mutex_unlock(&lock);
     if (t==current) set_host_name(t->name);
     return 0;
 }
@@ -416,6 +462,10 @@ static ABI int32_t guest_posix_sched(GuestThread *t,int policy,const int *prio) 
 }
 uintptr_t runtime_thread_resolve(const char *name) {
     static const RuntimeExport schedules[]={
+        {"_sceKernelSetThreadDtors",register_dtors},
+        {"_sceKernelSetThreadAtexitCount",register_count},
+        {"_sceKernelSetThreadAtexitReport",register_report},
+        {"scePthreadGetname",get_thread_name}, {"sceKernelIsStack",is_stack},
         {"scePthreadGetschedparam",guest_get_sched},{"scePthreadSetschedparam",guest_set_sched},
         {"pthread_setschedparam",guest_posix_sched}
     };

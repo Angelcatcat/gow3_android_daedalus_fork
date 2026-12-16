@@ -73,7 +73,7 @@ internal fun LaunchParameters(
                 Text(stringResource(R.string.change_button), color = LauncherColors.gold, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.3.sp)
             }
             Text(
-                gameDir ?: stringResource(R.string.game_folder_not_selected),
+                gameDir?.let { java.io.File(it).name } ?: stringResource(R.string.game_folder_not_selected),
                 color = if (gameDir != null) LauncherColors.textPrimary else LauncherColors.textMuted,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -95,7 +95,7 @@ internal fun LaunchParameters(
                 Text(stringResource(R.string.change_button), color = LauncherColors.gold, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.3.sp)
             }
             Text(
-                updateDir ?: stringResource(R.string.update_folder_not_set),
+                updateDir?.let { java.io.File(it).name } ?: stringResource(R.string.update_folder_not_set),
                 color = if (updateDir != null) LauncherColors.textPrimary else LauncherColors.textMuted,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,

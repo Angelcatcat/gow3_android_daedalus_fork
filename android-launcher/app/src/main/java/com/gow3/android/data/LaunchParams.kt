@@ -70,6 +70,7 @@ internal object LaunchParams {
             key = "render_resolution", labelRes = R.string.param_render_resolution,
             groupRes = R.string.param_group_display,
             options = listOf(
+                LaunchOption("360p", R.string.param_resolution_360),
                 LaunchOption("540p", R.string.param_resolution_540),
                 LaunchOption("720p", R.string.param_resolution_720),
                 LaunchOption("native", R.string.param_resolution_original),
@@ -115,11 +116,6 @@ internal object LaunchParams {
             ),
             defaultValue = "2",
             descriptionRes = R.string.param_desc_frames_queued,
-        ),
-        LaunchParam(
-            key = "gow2018_low", labelRes = R.string.gow2018_low, groupRes = R.string.param_group_display,
-            options = listOf(LaunchOption("0", R.string.param_option_off),
-                LaunchOption("1", R.string.param_option_on)), defaultValue = "0",
         ),
     )
 

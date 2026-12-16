@@ -7,9 +7,10 @@ from scripts import gow2018 as g
 
 class Profile(unittest.TestCase):
     def test_options(self):
-        for fps,mode,low in itertools.product(('30','60'),('native','720p','540p'),('0','1')):
-            writes=list(g.plan(fps,mode,low))
-            self.assertEqual(len(writes), (fps=='60')+8*(mode!='native')+2*int(low))
+        for fps,mode,low,fog,shadows in itertools.product(('30','60'),('native','720p','540p','360p'),('0','1'),('0','1'),('all','sun','off')):
+            writes=list(g.plan(fps,mode,low,fog,shadows))
+            self.assertEqual(len(writes), 1+3*int(fog)+(shadows!='all')+(fps=='60')+8*(mode!='native')+2*int(low))
+            self.assertEqual(writes[0],(0xcd70d,struct.pack('<Q',0xfaaaa00000),struct.pack('<Q',0x4f80000000)))
             used=set()
             for at,old,new in writes:
                 self.assertEqual(len(old),len(new))
@@ -29,7 +30,7 @@ class Profile(unittest.TestCase):
     def test_actual_files(self):
         game=Path(os.environ['GOW2018_GAME'])
         out=Path(os.environ['GOW2018_OUT'])
-        for args in itertools.product(('30','60'),('native','720p','540p'),('0','1')):
+        for args in itertools.product(('30','60'),('native','720p','540p','360p'),('0','1'),('0','1'),('all','sun','off')):
             g.build(game,out,*args)
             data=(out/'patches.bin').read_bytes()
             magic,base,count=struct.unpack_from('<8sQQ',data)

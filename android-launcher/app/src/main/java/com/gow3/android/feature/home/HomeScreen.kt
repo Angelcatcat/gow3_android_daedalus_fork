@@ -53,9 +53,10 @@ internal fun HomeScreen(
     pkgInstallMessage: String?,
     pkgGeneration: Int,
     onChangeLanguage: (String) -> Unit,
+    logs: com.gow3.android.data.LogManager,
 ) {
     val context = LocalContext.current
-    val isBionic = context.packageName == "com.daedalus.gow2018"
+
     var iniValues by remember { mutableStateOf(loadIni(context)) }
     var gameDir by remember(pkgGeneration) { mutableStateOf(currentGameDir(context)) }
     var updateDir by remember(pkgGeneration) { mutableStateOf(currentUpdateDir(context)) }
@@ -64,6 +65,7 @@ internal fun HomeScreen(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                iniValues = loadIni(context)
                 gameDir = currentGameDir(context)
                 updateDir = currentUpdateDir(context)
             }
@@ -81,12 +83,33 @@ internal fun HomeScreen(
     }
 
     ScreenColumn(horizontalAlignment = Alignment.CenterHorizontally) {
-        Spacer(Modifier.height(36.dp))
-        Text(stringResource(R.string.title_god_of_war_iii), color = LauncherColors.textPrimary, fontFamily = FontFamily.Serif, fontSize = 20.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp)
-        Text(stringResource(R.string.title_remastered), color = LauncherColors.textMuted, fontSize = 11.sp, fontWeight = FontWeight.Medium, letterSpacing = 2.sp)
-        Text(if (isBionic) "Daedalus Fork · Bionic" else "Daedalus Fork", color = LauncherColors.gold, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(10.dp))
+        androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(R.drawable.gow2018_mark), null, Modifier.height(66.dp))
+        Text(stringResource(R.string.gow2018_title), color = LauncherColors.textPrimary, fontFamily = FontFamily.Serif, fontSize = 20.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp)
+        Text("CUSA07408   /   01.35", color = LauncherColors.textMuted, fontSize = 11.sp, fontWeight = FontWeight.Medium, letterSpacing = 2.sp)
+        Text("ANDROID   ·   ARM64   /   0.1.0 R2", color = LauncherColors.gold, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(28.dp))
         LaunchButton(onStartGame)
+        Spacer(Modifier.height(12.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            PkgAction(stringResource(R.string.view_logs), {
+                val preview = listOf("launcher.log", "android-game.log", "previous-game.log", "first-build.log")
+                    .map { File(logs.logsDir(), it) }.filter { it.isFile }.joinToString("\n\n") { f ->
+                        f.name + "\n" + runCatching {
+                            java.io.RandomAccessFile(f, "r").use { input ->
+                                val bytes = ByteArray(minOf(input.length(), 6000L).toInt())
+                                input.seek(input.length() - bytes.size)
+                                input.readFully(bytes)
+                                String(bytes, Charsets.UTF_8)
+                            }
+                        }.getOrDefault("…")
+                    }
+                android.app.AlertDialog.Builder(context).setTitle(R.string.log_runtime_logs)
+                    .setMessage(preview).setPositiveButton(R.string.log_export) { _, _ -> logs.exportFromGame() }
+                    .setNegativeButton(android.R.string.cancel, null).show()
+            }, true, Modifier.weight(1f))
+            PkgAction(stringResource(R.string.log_export), { logs.exportFromGame() }, true, Modifier.weight(1f))
+        }
         Spacer(Modifier.height(20.dp))
         LaunchParameters(gameDir, updateDir, iniValues, ::save, onChooseGameFolder, onChooseUpdateFolder)
         GpuDriverCard()
@@ -142,7 +165,7 @@ private fun LaunchButton(onClick: () -> Unit) {
             .fillMaxWidth()
             .height(84.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(Brush.linearGradient(listOf(Color(0xFFB8172B), Color(0xFF8C0D1A), Color(0xFFB8172B))))
+            .background(Brush.linearGradient(listOf(Color(0xFF21617C), Color(0xFF103B50), Color(0xFF21617C))))
             .border(BorderStroke(1.dp, LauncherColors.gold), RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .padding(vertical = 10.dp),

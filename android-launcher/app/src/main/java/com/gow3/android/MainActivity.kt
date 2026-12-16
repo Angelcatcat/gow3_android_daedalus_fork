@@ -46,6 +46,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ro.cobrabm.fexdroid.Diagnostics.start(this)
         WindowCompat.setDecorFitsSystemWindows(window, true)
         window.statusBarColor = LauncherColors.backgroundTop.toArgbCompat()
         window.navigationBarColor = LauncherColors.backgroundBottom.toArgbCompat()
@@ -55,6 +56,7 @@ class MainActivity : ComponentActivity() {
         saveManager = SaveManager(this)
         logManager = LogManager(this)
         pkgInstallManager = PkgInstallManager(this) { busy, message ->
+            if (message != null) ro.cobrabm.fexdroid.Diagnostics.record(this, message)
             pkgBusy.value = busy
             pkgMessage.value = message
             if (!busy) pkgGeneration.intValue += 1
@@ -63,11 +65,12 @@ class MainActivity : ComponentActivity() {
             Gow3LauncherTheme(dynamicColor = false) {
                 LauncherScreen(
                     onStartGame = {
+                        ro.cobrabm.fexdroid.Diagnostics.record(this, "Start requested. Storage granted=${hasStoragePermission()} game selected=${gameFolderManager.hasGameFolder()}")
                         if (!hasStoragePermission()) {
                             ensureInitialStorage()
                         } else if (gameFolderManager.hasGameFolder()) {
                             startActivity(Intent(this, ro.cobrabm.fexdroid.GameActivity::class.java))
-                        }
+                        } else gameFolderManager.chooseGameFolder()
                     },
                     onChooseGameFolder = { gameFolderManager.chooseGameFolder() },
                     onChooseUpdateFolder = { gameFolderManager.chooseUpdateFolder() },
@@ -116,7 +119,8 @@ class MainActivity : ComponentActivity() {
             .setMessage(getString(R.string.setup_message))
             .setPositiveButton(getString(R.string.pkg_install)) { _, _ -> pkgInstallManager.pickBasePkg() }
             .setNegativeButton(getString(R.string.setup_folder)) { _, _ -> gameFolderManager.chooseGameFolder() }
-            .setCancelable(false)
+            .setNeutralButton(android.R.string.cancel, null)
+            .setCancelable(true)
             .show()
     }
 

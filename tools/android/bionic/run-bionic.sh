@@ -63,13 +63,17 @@ if [ -n "${GOW3_PATCH_DIR:-}" ]; then
 fi
 
 
-vulkan_status=ok
+echo 'GOW 2018 | Checking Vulkan'
 "$probe" --vulkan-only || { echo 'Bionic Vulkan driver initialization failed' >&2; exit 4; }
+echo 'GOW 2018 | Linking game modules'
 "$runtime/bin/gow3-prepare" "$game" "$out"
+echo 'GOW 2018 | Checking eboot and patch locations'
 fps=$(setting fps_limit)
 resolution=$(setting render_resolution)
 low=$(setting gow2018_low)
-"$python" "$base/scripts/gow2018.py" "$game" "$out" "${fps:-60}" "${resolution:-720p}" "${low:-0}"
+fog=$(setting gow2018_fog_off)
+shadows=$(setting gow2018_shadows)
+"$python" "$base/scripts/gow2018.py" "$game" "$out" "${fps:-60}" "${resolution:-720p}" "${low:-0}" "${fog:-1}" "${shadows:-sun}"
 export GOW3_ANDROID_PORT=1 GOW3_UPSCALER=none GOW3_FSR1=0 GOW3_RCAS=0
 export GOW3_DMEM_MB=5056 GOW3_VBLANK_HZ=60 GOW3_ENGINE_FPS=60 GOW3_FPS_LIMIT="${fps:-60}"
 export GOW2018_IMPORT_LOG=1 GOW3_PRESENT_THREAD=1 GOW3_STALE_READBACK=0 GOW3_FRAME_STATS=1

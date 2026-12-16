@@ -26,20 +26,32 @@ internal class LogManager(private val activity: Activity) {
     companion object {
         /** 区别于 GameFolderManager 的 1001/1002 和 SaveManager 的 1004/1005。 */
         const val REQUEST_EXPORT = 1006
-        private const val DEFAULT_EXPORT_NAME = "GodOfWar3-Logs"
+        private const val DEFAULT_EXPORT_NAME = "GOW2018-Logs"
     }
 
     /** 由 [launchExport] 设置，由 [onActivityResult] 消费。 */
     private var pending: ((LogResult) -> Unit)? = null
 
     /** launcher 的运行时日志目录，即 GameActivity 写入 `android-game.log` 的目录。 */
-    fun logsDir(): File = File(activity.filesDir, "gow3port/logs")
+    fun logsDir(): File = ro.cobrabm.fexdroid.Diagnostics.directory(activity)
 
     /**
      * 打开系统“另存为”选择器。当没有日志时，立即以失败调用 [onResult]，且不显示
      * 选择器。其他情况下，结果通过 activity 的 legacy 回调经由 [onActivityResult] 到达。
      */
+    fun exportFromGame() {
+        launchExport { result ->
+            val text = when (result) {
+                is LogResult.Success -> result.message
+                is LogResult.Failed -> result.message
+                LogResult.Cancelled -> return@launchExport
+            }
+            android.widget.Toast.makeText(activity, text, android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+
     fun launchExport(onResult: (LogResult) -> Unit) {
+        ro.cobrabm.fexdroid.Diagnostics.record(activity, "Log export requested")
         if (!LogArchive.hasLogs(logsDir())) {
             onResult(LogResult.Failed(activity.getString(R.string.log_no_logs)))
             return
@@ -63,15 +75,15 @@ internal class LogManager(private val activity: Activity) {
         if (requestCode != REQUEST_EXPORT) return false
         val callback = pending
         pending = null
-        if (callback == null) return true
+
         val uri = intent?.data
         if (resultCode != Activity.RESULT_OK || uri == null) {
-            callback(LogResult.Cancelled)
+            callback?.invoke(LogResult.Cancelled)
             return true
         }
         Thread {
             val result = exportTo(uri)
-            activity.runOnUiThread { callback(result) }
+            activity.runOnUiThread { callback?.invoke(result) }
         }.start()
         return true
     }
@@ -83,8 +95,7 @@ internal class LogManager(private val activity: Activity) {
     private fun exportTo(uri: Uri): LogResult {
         val logs = logsDir()
         if (!LogArchive.hasLogs(logs)) return LogResult.Failed(activity.getString(R.string.log_no_logs))
-        val temporary = File(activity.filesDir, "gow3port/.export-logs.tmp")
-        temporary.delete()
+        val temporary = File(activity.cacheDir, "gow2018-${System.nanoTime()}.zip")
         return try {
             LogArchive.pack(logs, temporary)
             val output = activity.contentResolver.openOutputStream(uri)

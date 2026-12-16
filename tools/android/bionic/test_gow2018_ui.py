@@ -1,0 +1,47 @@
+"""Android smoke test without a game dump. Check real SAF export before boot."""
+import re, time, subprocess, xml.etree.ElementTree as ET, zipfile
+from pathlib import Path
+
+def adb(*args):
+    return subprocess.check_output(['adb',*args],timeout=60)
+def shell(*args):
+    return adb('shell',*args).decode().strip()
+def tap(label):
+    for i in range(5):
+        shell('uiautomator','dump','/sdcard/window.xml')
+        xml=shell('cat','/sdcard/window.xml')
+        root=ET.fromstring(xml)
+        for n in root.iter('node'):
+            if re.fullmatch(label,n.get('text',''),re.I):
+                x,y,u,v=map(int,re.findall(r'\d+',n.get('bounds')))
+                shell('input','tap',str((x+u)//2),str((y+v)//2))
+                time.sleep(1)
+                return
+        time.sleep(1)
+    raise ValueError((label,[n.get('text') for n in root.iter('node') if n.get('text')][:40]))
+def capture(name):
+    Path('screen-'+name+'.png').write_bytes(adb('exec-out','screencap','-p'))
+try:
+    print(shell('getprop','ro.product.cpu.abilist'))
+    print(adb('install','-r','-g',str(next(Path('out/release').glob('*.apk')))))
+    print(shell('am','start','-W','-n','com.daedalus.gow2018/com.gow3.android.MainActivity'))
+    time.sleep(4)
+    shell('input','keyevent','4')
+    time.sleep(1)
+    capture('home')
+    tap('EXPORT LOGS|EXPORTAR LOGS')
+    capture('document')
+    tap('SAVE|SALVAR')
+    time.sleep(3)
+    path=shell('find','/sdcard/Download','-name','GOW2018-Logs*.zip').splitlines()[0]
+    adb('pull',path,'check.zip')
+    with zipfile.ZipFile('check.zip') as z:
+        assert b'Log export requested' in z.read('logs/launcher.log')
+    print('PASS: exported log archive with launcher events before game setup')
+    tap('PATCHES')
+    capture('patches')
+    tap('.*540p.*(Low graphics|Gráficos baixos)')
+    capture('selected')
+finally:
+    capture('last')
+    print(shell('logcat','-d','-t','200','AndroidRuntime:E','*:S')[-1800:])

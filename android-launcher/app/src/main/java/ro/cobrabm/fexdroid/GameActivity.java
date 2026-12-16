@@ -74,6 +74,7 @@ public final class GameActivity extends Activity {
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
+        Diagnostics.record(this,"Game activity created");
         FILES=getFilesDir().getAbsolutePath();
         ROOT=FILES+"/rootfs"; BASE=FILES+"/gow3port";
         gameDir=getSharedPreferences("gow3",MODE_PRIVATE).getString("game_dir",null);
@@ -109,9 +110,10 @@ public final class GameActivity extends Activity {
         startingX=true;
         worker.execute(() -> {
             try {
+                Diagnostics.record(this,"Verifying runtime");
                 boolean installed=RuntimeInstaller.ensure(GameActivity.this, new File(FILES),
                     message -> main.post(() -> status.setText(UiText.get(GameActivity.this, message))));
-                android.util.Log.i("God of War (2018)","runtime installed="+installed);
+                Diagnostics.record(this,"Runtime ready, installed="+installed);
                 main.post(() -> {
                     startingX=false;
                     if (destroyed) return;
@@ -129,11 +131,14 @@ public final class GameActivity extends Activity {
         if (destroyed || !holder.getSurface().isValid()) return;
         try {
             if (Build.VERSION.SDK_INT < 30) throw new java.io.IOException("Bionic runtime requires Android 11 or newer");
+            Diagnostics.record(this,"Opening display bridge");
             String result=Gow3Present.start(holder,BASE+"/present.sock","1".equals(setting("android_fullscreen")));
+            Diagnostics.record(this,result);
             if (!result.startsWith("bridge running:")) throw new java.io.IOException(result);
             if (!displayOnly && game==null && !startingX) {
                 startingX=true;
                 worker.execute(() -> {
+                    Diagnostics.record(this,"Starting audio");
                     if (audio!=null) audio.start();
                     if (audio==null || !audio.awaitReady(5000)) { error("Android audio bridge could not start"); return; }
                     startGame();
@@ -141,7 +146,7 @@ public final class GameActivity extends Activity {
             }
             pollFrames();
             if (!imePolling) { imePolling=true; pollIme(); }
-        } catch (Exception ex) { error(ex.toString()); }
+        } catch (Exception | LinkageError ex) { error(android.util.Log.getStackTraceString(ex)); }
     }
 
     private int dp(float n) { return Math.round(n*getResources().getDisplayMetrics().density); }
@@ -282,6 +287,9 @@ public final class GameActivity extends Activity {
             closeDrawer();
         });
 
+        menuItem("ic_settings",getString(com.gow3.android.R.string.log_export),null,() -> {
+            exportLogs.exportFromGame();
+        });
         menuItem("ic_exit","Quit game",null,() -> new AlertDialog.Builder(this)
             .setTitle(UiText.get(this, "Quit God of War (2018)?")).setMessage(UiText.get(this, "Any unsaved progress will be lost."))
             .setNegativeButton(UiText.get(this, "Cancel"),null).setPositiveButton(UiText.get(this, "Quit"),(dialog,which) -> finish()).show());
@@ -618,8 +626,10 @@ public final class GameActivity extends Activity {
             if (hasGame()) startPending(); else askGameFolder(false);
         } else error("God of War (2018) needs storage access to read the game folder.");
     }
+    private final com.gow3.android.data.LogManager exportLogs=new com.gow3.android.data.LogManager(this);
     @Override protected void onActivityResult(int code,int result,Intent data) {
         super.onActivityResult(code,result,data);
+        if (exportLogs.onActivityResult(code,result,data)) return;
         if (code!=REQUEST_FOLDER) return;
         if (result!=RESULT_OK || data==null || data.getData()==null) { if (!hasGame()) askGameFolder(false); return; }
         File dir=folderOf(data.getData());
@@ -734,14 +744,18 @@ public final class GameActivity extends Activity {
         hadError=false;
         new File(BASE,"ime.request").delete(); new File(BASE,"ime.request.result").delete();
         try {
+            File session=Diagnostics.nextRun(this);
+            Diagnostics.record(this,"Launching runtime. update="+(updateDir!=null)+" driver="+setting("gpu_driver"));
             Process launched=bionicRuntime() ? process("/system/bin/sh",BASE+"/run-bionic.sh","game")
                 : process(ROOT+"/usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1",
                     ROOT+"/bin/sh",BASE+"/run-gow3.sh","game"); game=launched;
             Thread log=new Thread(() -> {
                 try (BufferedReader r=new BufferedReader(new InputStreamReader(launched.getInputStream()));
-                     PrintWriter out=new PrintWriter(new File(BASE,"logs/android-game.log"))) {
+                     PrintWriter out=new PrintWriter(session)) {
                     String line; while ((line=r.readLine())!=null) { out.println(line); out.flush(); }
                     int code=launched.waitFor();
+                    out.println("Exit "+code);
+                    Diagnostics.record(this,"Runtime exit="+code);
                     if (game==launched) {
                         game=null;
                         // run-gow3.sh exits 4 when Vulkan/Turnip cannot initialize: the driver
@@ -758,6 +772,7 @@ public final class GameActivity extends Activity {
         } catch (Exception ex) { error(ex.toString()); }
     }
     private void error(String message) {
+        Diagnostics.record(this,"ERROR "+message);
         hadError=true;
         android.util.Log.e("God of War (2018)",message);
         main.post(() -> { if (!destroyed) { status.setText(UiText.get(this, message)); status.setVisibility(View.VISIBLE); } });

@@ -3,8 +3,8 @@
     <string name="app_name">God of War (2018) — Daedalus Fork</string>
 
     <!-- 品牌与关键动作按钮：双语同值，不翻译 -->
-    <string name="title_god_of_war_iii">GOD OF WAR (2018)</string>
-    <string name="title_remastered">REMASTERED</string>
+    <string name="gow2018_title">GOD OF WAR (2018)</string>
+    <string name="title_remastered">2018</string>
     <string name="launch_button">LAUNCH</string>
     <string name="start_game_button">START GAME</string>
 
@@ -25,7 +25,7 @@
     <string name="update_folder_not_set">Not set (use the game folder as-is)</string>
     <string name="update_folder_description">Optional: the game\'s update (patch) folder, e.g. CUSA07408-patch. Laid over the game at start.</string>
     <string name="change_button">CHANGE  ›</string>
-    <string name="launch_parameters_footer">Changes are saved to gow3.ini immediately and take effect at the next launch.</string>
+    <string name="launch_parameters_footer">Changes are saved immediately and take effect at the next launch.</string>
     <string name="param_group_display">DISPLAY</string>
     <string name="param_group_performance">PERFORMANCE</string>
     <string name="param_group_startup">STARTUP</string>
@@ -55,7 +55,7 @@
     <string name="param_option_performance">Performance</string>
     <string name="param_option_ultra_performance">Ultra Performance</string>
     <string name="param_shadows">Disable dynamic shadows</string>
-    <string name="param_desc_shadows">ON disables dynamic shadows by applying the verified CUSA07408 v1.02 patch after restart. OFF keeps original shadows.</string>
+    <string name="param_desc_shadows">ON disables dynamic shadows by applying the verified CUSA07408 v1.35 patch after restart. OFF keeps original shadows.</string>
     <string name="param_fps_limit">FPS limit</string>
     <string name="param_engine_fps">Engine FPS</string>
     <string name="param_vsync">VSync</string>
@@ -243,10 +243,12 @@
     <string name="patch_bloom">Disable Bloom</string>
     <string name="patch_particles">Disable Soft Particles</string>
     <string name="patch_save_failed">Could not save patch settings.</string>
-    <string name="patch_effect_note">Optional effect patches require a supported 01.02 executable.</string>
+    <string name="patch_effect_note">Optional effect patches require a supported 01.35 executable.</string>
     <string name="gpu_driver_adreno7xx">Turnip 26.3 R6 (Adreno 7xx)</string>
     <string name="param_expand_video_arena">Expand video arena</string>
     <string name="param_desc_expand_video_arena">Increases the game video arena independently of resolution. OFF keeps the original arena and may cause texture errors or crashes, especially at higher resolutions. Requires restart.</string>
     <string name="contact_bionic_label">Android/Bionic runtime</string>
     <string name="gow2018_low">Disable TAA and sharpening</string>
+    <string name="view_logs">VIEW LOGS</string>
+    <string name="gow2018_patches">Game patches</string>
 </resources>

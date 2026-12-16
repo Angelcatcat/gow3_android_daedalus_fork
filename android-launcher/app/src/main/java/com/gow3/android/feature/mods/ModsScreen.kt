@@ -1,6 +1,9 @@
 package com.gow3.android.feature.mods
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -8,7 +11,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -17,60 +19,72 @@ import com.gow3.android.data.Gow3Ini
 import com.gow3.android.ui.components.LauncherColors
 import com.gow3.android.ui.components.ScreenColumn
 import java.io.File
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-
-private data class PatchOption(val key: String, val label: Int, val default: String = "0")
-private val options = listOf(
-    PatchOption("skip_intro", R.string.patch_skip_intro, "1"),
-    PatchOption("patch_skip_video", R.string.patch_skip_video, "1"),
-    PatchOption("patch_disable_ssao", R.string.patch_ssao),
-    PatchOption("patch_disable_motion_blur", R.string.patch_blur),
-    PatchOption("patch_disable_dof", R.string.patch_dof),
-    PatchOption("patch_disable_bloom", R.string.patch_bloom),
-    PatchOption("patch_disable_soft_particles", R.string.patch_particles),
-    PatchOption("disable_dynamic_shadows", R.string.param_shadows),
-    PatchOption("expand_video_arena", R.string.patch_texture_fix, "1"),
-    PatchOption("patch_startup_black_screen", R.string.patch_black_screen, "1"),
-)
 
 @Composable
 internal fun ModsScreen() {
     val context = LocalContext.current
+    val pt = context.resources.configuration.locales[0].language == "pt"
+    fun tr(br: String, en: String) = if (pt) br else en
     val config = remember(context) { File(context.filesDir, "gow3port/gow3.ini") }
-    var ini by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
-    var saving by remember { mutableStateOf(false) }
+    var ini by remember { mutableStateOf(Gow3Ini.read(config)) }
     var failed by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-    LaunchedEffect(config) { ini = withContext(Dispatchers.IO) { Gow3Ini.read(config) } }
+    fun save(changes: Map<String,String>) {
+        failed = !Gow3Ini.write(config,changes)
+        if (!failed) ini = ini + changes
+    }
+    val res = ini["render_resolution"] ?: "720p"
+    val fps = ini["fps_limit"] ?: "60"
+    val shadows = ini["gow2018_shadows"] ?: "sun"
+    val fogOff = ini["gow2018_fog_off"] != "0"
+    val low = ini["gow2018_low"] == "1"
+    val colors = LauncherColors
     ScreenColumn {
-        Text(stringResource(R.string.nav_mods), color = LauncherColors.textPrimary,
-            fontFamily = FontFamily.Serif, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-        Text(stringResource(R.string.patch_next_launch), color = LauncherColors.textMuted, fontSize = 13.sp)
-        Text(stringResource(R.string.patch_effect_note), color = LauncherColors.textMuted, fontSize = 12.sp)
-        if (failed) Text(stringResource(R.string.patch_save_failed), color = LauncherColors.gold)
-        for (option in options) {
-            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(option.label), Modifier.weight(1f), color = LauncherColors.textPrimary)
-                Switch(checked = (ini[option.key] ?: option.default) == "1", enabled = !saving,
-                    onCheckedChange = { enabled ->
-                        saving = true
-                        scope.launch {
-                            val result = withContext(Dispatchers.IO) {
-                                runCatching {
-                                    check(Gow3Ini.write(config, mapOf(option.key to if (enabled) "1" else "0")))
-                                    Gow3Ini.read(config)
-                                }
-                            }
-                            result.onSuccess { ini = it }
-                            failed = result.isFailure
-                            saving = false
-                        }
-                    })
-            }
+        Text("Bachata S4  ·  0.2.8", color=colors.textPrimary, fontSize=22.sp, fontWeight=FontWeight.Bold)
+        Text("GOD OF WAR   /   CUSA07408   ·   01.35",color=colors.gold,fontSize=12.sp)
+        Text(tr("Correção de memória de 39 bits sempre ativa. O jogo usa o novo endereço após validar o eboot.",
+            "The 39-bit memory fix is always on. The new address is applied after eboot validation."),color=colors.textMuted)
+        Text(tr("Perfis do Bachata","Bachata presets"),color=colors.gold,fontWeight=FontWeight.Bold)
+        for ((label,mode,reduced) in listOf(
+            Triple(tr("720p · Gráficos baixos","720p · Low graphics"),"720p",true),
+            Triple(tr("540p · Gráficos baixos","540p · Low graphics"),"540p",true),
+            Triple(tr("540p · Perfil de regressão","540p · Regression preset"),"540p",false))) {
+            val profile = mapOf("render_resolution" to mode,"gow2018_fog_off" to if(reduced) "1" else "0",
+                "gow2018_shadows" to if(reduced) "sun" else "all","gow2018_low" to "0","fps_limit" to "30")
+            val selected = fps=="30" && res==mode && fogOff==reduced && shadows==profile["gow2018_shadows"] && !low
+            Choice(label,selected,Modifier.fillMaxWidth()) { save(profile) }
         }
-        Text(stringResource(R.string.param_desc_expand_video_arena), color = LauncherColors.textMuted, fontSize = 12.sp)
+        Text(tr("Os perfis usam 30 FPS. Para desbloquear, ative 60 FPS abaixo. As mudanças valem ao reiniciar o jogo.",
+            "Presets use 30 FPS. Enable 60 FPS below to unlock. Restart the game to apply changes."),color=colors.textMuted,fontSize=13.sp)
+        Text(tr("Resolução","Resolution"),color=colors.gold)
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(5.dp)) {
+            for (v in listOf("360p","540p","720p","native"))
+                Choice(if(v=="native") "1080p" else v,res==v,Modifier.weight(1f)) { save(mapOf("render_resolution" to v)) }
+        }
+        Text(tr("Sombras","Shadows"),color=colors.gold)
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(5.dp)) {
+            for ((v,label) in listOf("all" to tr("Todas","All"),"sun" to tr("Só sol","Sun only"),"off" to tr("Sem","Off")))
+                Choice(label,shadows==v,Modifier.weight(1f)) { save(mapOf("gow2018_shadows" to v)) }
+        }
+        Toggle(tr("Desativar névoa volumétrica","Disable volumetric fog"),fogOff) { save(mapOf("gow2018_fog_off" to if(it) "1" else "0")) }
+        Text(tr("Patches adicionais","Additional patches"),color=colors.gold,fontWeight=FontWeight.Bold)
+        Toggle("60 FPS · illusion",fps=="60") { save(mapOf("fps_limit" to if(it) "60" else "30")) }
+        Toggle(stringResource(R.string.gow2018_low),low) { save(mapOf("gow2018_low" to if(it) "1" else "0")) }
+        if (failed) Text(stringResource(R.string.patch_save_failed),color=colors.gold)
+        Text("Bachata S4 · illusion · TL431",color=colors.textMuted,fontSize=12.sp)
+    }
+}
+
+@Composable
+private fun Choice(label:String,selected:Boolean,modifier:Modifier,onClick:()->Unit) {
+    Text((if(selected) "✓ " else "")+label,modifier.background(if(selected) LauncherColors.crimson else LauncherColors.navSurface,
+        RoundedCornerShape(10.dp)).clickable(onClick=onClick).padding(horizontal=8.dp,vertical=13.dp),
+        color=LauncherColors.textPrimary,fontSize=14.sp,fontWeight=FontWeight.SemiBold)
+}
+
+@Composable
+private fun Toggle(label:String,selected:Boolean,onChange:(Boolean)->Unit) {
+    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+        Text(label,Modifier.weight(1f),color=LauncherColors.textPrimary)
+        Switch(checked=selected,onCheckedChange=onChange)
     }
 }

@@ -15,14 +15,14 @@ android {
         applicationId = "com.gow3.android"
         minSdk = 28
         targetSdk = 28
-        versionCode = 2010604
+        versionCode = 2010605
         versionName = "2.1.6-daedalus.4"
         manifestPlaceholders["appLabel"] = "@string/app_name"
         if (bionicRuntime) {
             applicationId = "com.daedalus.gow2018"
             minSdk = 30
-            versionName = "0.1.0-bionic"
-            manifestPlaceholders["appLabel"] = "God of War (2018) — Daedalus Fork"
+            versionName = "0.1.0-r2-bionic"
+            manifestPlaceholders["appLabel"] = "God of War (2018)"
         }
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

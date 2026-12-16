@@ -1,6 +1,8 @@
 """God of War CUSA07408. Patterns by illusion and TL431 (PS-Game-Patch,
 GodOfWar-Orbis.xml). Offsets below are guest RVAs for the verified SELF only.
-The 540p profile scales the same base-console path as 720p.
+Mapping, resolution, fog and shadows from Bachata S4 v0.2.8, GodOfWar2018.xml.
+https://github.com/JICA98/Bachata-S4/releases/tag/v0.2.8
+Source SHA-256: 4bd6dfb7a0ee58d8d2f26d63461de99bc0134d6aae20e769b71293c56bd835ee
 """
 import hashlib
 from pathlib import Path
@@ -10,27 +12,42 @@ import sys
 SHA = '6d9f62874da27d9545b3b215dae82177aae5ec1019d659a3a5de0926a7e548ba'
 CALL = bytes.fromhex('e86ef2b300')
 SITE = 0x130edd
-MODES = {'720p': (1280, 720), '540p': (960, 540)}
+MODES = {'720p': (1280, 720), '540p': (960, 540), '360p': (640, 360)}
 
 def verify(path):
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     if digest != SHA:
         raise ValueError(f'Unsupported eboot SHA-256 {digest}. Expected CUSA07408 01.35')
 
-def plan(fps, resolution, low):
+def plan(fps, resolution, low, fog="0", shadows="all"):
     if fps not in ('30', '60') or resolution not in (*MODES, 'native') or low not in ('0','1'):
         raise ValueError('Invalid GOW 2018 settings')
+    if fog not in ('0','1') or shadows not in ('all','sun','off'):
+        raise ValueError('Invalid fog or shadow mode')
+    # The XML's 0x400000 load base is absent from G3PATCH2 offsets.
+    yield 0xcd70d,struct.pack('<Q',0xfaaaa00000),struct.pack('<Q',0x4f80000000)
     if fps == '60':
         yield SITE, CALL, bytes.fromhex('b800000000')
     if resolution in MODES:
         w,h = MODES[resolution]
-        for at,a,b in [(0xcec710,(1920,1080)*2,(w,h)*2),
-                       (0xe664e,(1080,),(h,)), (0xe6653,(1920,),(w,)),
-                       (0xe665d,(1920,),(w,)), (0xe6667,(1080,),(h,)),
-                       (0xe6671,(1920,),(w,)), (0xe667b,(1080,),(h,)),
-                       (0xe66df,(1920,),(w,))]:
-            fmt = '<'+'I'*len(a)
-            yield at,struct.pack(fmt,*a),struct.pack(fmt,*b)
+        def word(n):
+            return struct.pack('<I',n)
+        def load(x,y):
+            return b'\xbe'+word(y)+b'\xba'+word(x)
+        yield 0xcec710, struct.pack('<4I',1920,1080,1920,1080),struct.pack('<4I',w,h,w,h)
+        yield 0xe664d, load(1920,1080),load(w,h)
+        for at in (0xe6604,0xe665d,0xe6671):
+            yield at,word(1920),word(w)
+        for at in (0xe6667,0xe667b):
+            yield at,word(1080),word(h)
+        yield 0xe66de,b'\xbf'+word(1920),b'\xbf'+word(w)
+    if fog == '1':
+        for at,original in [(0x34cf43,'e8c8b2feff'),(0x34d08f,'e87cb1feff'),(0x34d1d0,'e83bb0feff')]:
+            yield at,bytes.fromhex(original),bytes.fromhex('0f1f440000')
+    if shadows == 'sun':
+        yield 0x31aac2,bytes.fromhex('0f8f8ef6ffff'),bytes.fromhex('e98ff6ffff90')
+    elif shadows == 'off':
+        yield 0x31a150,bytes.fromhex('0f854e090000'),bytes.fromhex('660f1f440000')
     if low == '1':
         yield 0x3111bc,b'\x01',b'\x00'
         yield 0x420e5d,bytes.fromhex('8b0559810702'),bytes.fromhex('b80000803f90')
@@ -65,11 +82,11 @@ def verify_link(boot,start):
     if op != b'\xff\x25' or len(targets)!=1 or names[targets[0]] != b'CBiu4mCE1DA#libSceVideoOut':
         raise ValueError('Expected sceVideoOutSetFlipRate')
 
-def build(game,out,fps,resolution,low):
+def build(game,out,fps,resolution,low,fog="0",shadows="all"):
     target = out/'patches.bin'
     target.unlink(missing_ok=True)
     verify(game/'eboot.bin')
-    writes = list(plan(fps,resolution,low))
+    writes = list(plan(fps,resolution,low,fog,shadows))
     data = bytearray(struct.pack('<8sQQ',b'G3PATCH2',0,len(writes)))
     with (out/'boot-linked.bin').open('rb') as boot, (out/'eboot.elf').open('rb') as elf:
         magic,size,entry = struct.unpack('<8sQQ',boot.read(24))
@@ -83,6 +100,9 @@ def build(game,out,fps,resolution,low):
                 if f.read(len(old)) != old:
                     raise ValueError(f'Original bytes mismatch at RVA {at:#x}')
             data.extend(struct.pack('<QQ',at,len(new))+new)
+    print(f'Bachata S4 0.2.8 | 39-bit map=0x4f80000000 | fog_off={fog} shadows={shadows}')
+    for at,old,new in writes:
+        print(f'Validated RVA {at:#x} -> {new.hex()}')
     tmp = target.with_suffix('.tmp')
     tmp.write_bytes(data)
     tmp.replace(target)

@@ -13,6 +13,14 @@ def tap(label):
         root=ET.fromstring(xml)
         nodes=list(root.iter('node'))
         print(label,[(n.get('text') or n.get('content-desc')) for n in nodes if n.get('text') or n.get('content-desc')][:35],flush=True)
+        # A slow emulator may stall the system home app at first boot.
+        # Never suppress ANR dialogs from the app under test.
+        if any(n.get('text')=="Pixel Launcher isn't responding" for n in nodes):
+            close=next(n for n in nodes if n.get('text')=='Close app')
+            x,y,u,v=map(int,re.findall(r'\d+',close.get('bounds')))
+            shell('input','tap',str((x+u)//2),str((y+v)//2))
+            time.sleep(2)
+            continue
         if label.startswith('EXPORT'):
             if any(n.get('package','').startswith('com.android.launcher') for n in nodes):
                 shell('am','start','-W','-n','com.daedalus.gow2018/com.gow3.android.MainActivity')

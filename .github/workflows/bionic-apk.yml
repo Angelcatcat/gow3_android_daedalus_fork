@@ -140,7 +140,7 @@ jobs:
         with:
           name: GOW2018-Bionic-arm64
           github-token: ${{ github.token }}
-          run-id: ${{ contains(github.event.head_commit.message, '[ui-test]') && '49860917156' || github.run_id }}
+          run-id: ${{ contains(github.event.head_commit.message, '[ui-test]') && '49867939678' || github.run_id }}
           path: out/release
       - name: Enable emulator acceleration
         run: sudo chown "$USER" /dev/kvm

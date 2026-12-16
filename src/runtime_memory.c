@@ -88,7 +88,12 @@ typedef void (*GpuRange)(uintptr_t address, uint64_t size);
 static GpuRange hook_map, hook_unmap, hook_invalidate;
 enum { HOOK_MAP, HOOK_UNMAP, HOOK_INVALIDATE };
 typedef struct { int kind; uintptr_t address; uint64_t size; } PendingHook;
-static PendingHook pending[64]; static size_t pending_count;
+/* BatchMap2 can submit thousands of ranges in a single locked operation.
+ * Never call GPU code to make room while the VMA lock is held. */
+static PendingHook initial_hooks[64];
+static PendingHook *pending=initial_hooks;
+static size_t pending_capacity=sizeof(initial_hooks)/sizeof(*initial_hooks);
+static size_t pending_head, pending_count;
 static size_t allocations, maps, flexible_maps, protects, queries;
 static uint64_t live_bytes, flexible_bytes;
 
@@ -268,16 +273,32 @@ static void host_discard(uint64_t phys, uint64_t size) {
 static void queue_hook(int kind, uintptr_t address, uint64_t size) {
     GpuRange hook = kind==HOOK_MAP ? hook_map : kind==HOOK_UNMAP ? hook_unmap : hook_invalidate;
     if (!hook) return;
-    if (pending_count==sizeof(pending)/sizeof(*pending)) { fputs("STOP: GPU hook queue overflow\n",stderr); exit(21); }
-    pending[pending_count++]=(PendingHook){kind,address,size};
+    if (pending_count==pending_capacity) {
+        size_t cap=pending_capacity;
+        PendingHook *next=cap<=SIZE_MAX/sizeof(*next)/2 ? malloc(2*cap*sizeof(*next)) : NULL;
+        if (!next) {
+            fprintf(stderr,"STOP: cannot allocate GPU notifications at %zu entries\n",cap);
+            exit(21);
+        }
+        memcpy(next,pending+pending_head,(cap-pending_head)*sizeof(*next));
+        memcpy(next+cap-pending_head,pending,pending_head*sizeof(*next));
+        if (pending!=initial_hooks) free(pending);
+        pending=next;
+        pending_head=0;
+        pending_capacity=2*cap;
+        fprintf(stderr,"GPU memory notifications: capacity %zu, kind %d\n",pending_capacity,kind);
+    }
+    pending[(pending_head+pending_count)&(pending_capacity-1)]=(PendingHook){kind,address,size};
+    ++pending_count;
 }
 /* Runs queued GPU notifications; callers invoke it after dropping the lock. */
 static void flush_hooks(void) {
     for (;;) {
         write_lock();
         if (!pending_count) { write_unlock(); return; }
-        PendingHook h=pending[0];
-        memmove(pending,pending+1,--pending_count*sizeof(*pending));
+        PendingHook h=pending[pending_head];
+        pending_head=(pending_head+1)&(pending_capacity-1);
+        --pending_count;
         GpuRange hook = h.kind==HOOK_MAP ? hook_map : h.kind==HOOK_UNMAP ? hook_unmap : hook_invalidate;
         write_unlock();
         if (hook) hook(h.address,h.size);
@@ -501,11 +522,11 @@ static ABI int32_t direct_map_named(void **out, uint64_t size, int prot, int fla
                                     uint64_t alignment, const char *name) {
     (void)name; return direct_map(out,size,prot,flags,physical,alignment);
 }
-static int32_t unmap_locked(uintptr_t start, uint64_t size) {
+static int32_t unmap_locked(uintptr_t start, uint64_t size, int notify) {
     if (start%PAGE || !size) return INVALID;
     uint64_t end=start+align_up(size,PAGE);
     for (size_t i=vma_index(start); i<vma_count && vmas[i].start<end; ++i)
-        if (vmas[i].kind!=KIND_RESERVED) {
+        if (notify && vmas[i].kind!=KIND_RESERVED) {
             uintptr_t a=vmas[i].start>start ? vmas[i].start : start, b=vmas[i].end<end ? vmas[i].end : end;
             queue_hook(HOOK_UNMAP,a,b-a);
         }
@@ -520,9 +541,7 @@ static ABI int32_t direct_unmap(void *address, uint64_t size) {
     /* The GPU forgets the range before it disappears (as shadPS4's early GPU unmap). */
     if (hook_unmap && !((uintptr_t)address%PAGE) && size) hook_unmap((uintptr_t)address,align_up(size,PAGE));
     write_lock();
-    size_t before=pending_count;
-    int32_t result=unmap_locked((uintptr_t)address,size);
-    pending_count=before; /* already notified above */
+    int32_t result=unmap_locked((uintptr_t)address,size,0);
     write_unlock();
     return result;
 }
@@ -537,7 +556,7 @@ static ABI int32_t direct_release(uint64_t start, uint64_t size) {
         uint64_t length=v.end-v.start;
         if (v.kind==KIND_DIRECT && v.phys<start+size && start<v.phys+length) {
             uint64_t a=v.phys>start ? v.phys : start, b=v.phys+length<start+size ? v.phys+length : start+size;
-            unmap_locked(v.start+(a-v.phys),b-a);
+            unmap_locked(v.start+(a-v.phys),b-a,1);
             i=vma_index(v.start);
             continue;
         }
@@ -675,7 +694,7 @@ static ABI int32_t batch_map2(BatchEntry *entries, int count, int *processed, in
         BatchEntry *e=&entries[done];
         switch (e->operation) {
         case 0: result=map_direct_locked(&e->start,e->length,(uint8_t)e->prot,flags,(int64_t)e->offset,0); break;
-        case 1: result=unmap_locked((uintptr_t)e->start,e->length); break;
+        case 1: result=unmap_locked((uintptr_t)e->start,e->length,1); break;
         case 2: result=protect_locked((uintptr_t)e->start,e->length,(uint8_t)e->prot,-1); break;
         case 3: result=map_flexible_locked(&e->start,e->length,(uint8_t)e->prot,flags); break;
         case 4: result=protect_locked((uintptr_t)e->start,e->length,(uint8_t)e->prot,e->type); break;

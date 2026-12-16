@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/gow2018-android' && !contains(github.event.head_commit.message, '[presets]')
+    if: github.ref == 'refs/heads/gow2018-android' && !contains(github.event.head_commit.message, '[presets]') && !contains(github.event.head_commit.message, '[ui-test]')
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:
@@ -131,6 +131,7 @@ jobs:
 
   launcher-smoke:
     needs: build
+    if: ${{ !cancelled() && (needs.build.result == 'success' || contains(github.event.head_commit.message, '[ui-test]')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     steps:
@@ -138,6 +139,8 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: GOW2018-Bionic-arm64
+          github-token: ${{ github.token }}
+          run-id: ${{ contains(github.event.head_commit.message, '[ui-test]') && '49860917156' || github.run_id }}
           path: out/release
       - name: Enable emulator acceleration
         run: sudo chown "$USER" /dev/kvm

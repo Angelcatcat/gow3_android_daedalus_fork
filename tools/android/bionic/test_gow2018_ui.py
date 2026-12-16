@@ -7,12 +7,26 @@ def adb(*args):
 def shell(*args):
     return adb('shell',*args).decode().strip()
 def tap(label):
-    for i in range(5):
+    for i in range(9):
         shell('uiautomator','dump','/sdcard/window.xml')
         xml=shell('cat','/sdcard/window.xml')
         root=ET.fromstring(xml)
-        for n in root.iter('node'):
-            if re.fullmatch(label,n.get('text',''),re.I):
+        nodes=list(root.iter('node'))
+        print(label,[(n.get('text') or n.get('content-desc')) for n in nodes if n.get('text') or n.get('content-desc')][:35],flush=True)
+        if label.startswith('EXPORT'):
+            if any(n.get('package','').startswith('com.android.launcher') for n in nodes):
+                shell('am','start','-W','-n','com.daedalus.gow2018/com.gow3.android.MainActivity')
+                time.sleep(3)
+                continue
+            prompt=next((n for n in nodes if re.fullmatch('cancel|cancelar|ok|allow|permitir|got it|close|continue',n.get('text',''),re.I)),None)
+            if prompt is not None:
+                x,y,u,v=map(int,re.findall(r'\d+',prompt.get('bounds')))
+                shell('input','tap',str((x+u)//2),str((y+v)//2))
+                time.sleep(1)
+                continue
+            capture('home')
+        for n in nodes:
+            if re.fullmatch(label,n.get('text') or n.get('content-desc',''),re.I):
                 x,y,u,v=map(int,re.findall(r'\d+',n.get('bounds')))
                 shell('input','tap',str((x+u)//2),str((y+v)//2))
                 time.sleep(1)
@@ -26,9 +40,7 @@ try:
     print(adb('install','-r','-g',str(next(Path('out/release').glob('*.apk')))))
     print(shell('am','start','-W','-n','com.daedalus.gow2018/com.gow3.android.MainActivity'))
     time.sleep(4)
-    shell('input','keyevent','4')
-    time.sleep(1)
-    capture('home')
+    capture('initial')
     tap('EXPORT LOGS|EXPORTAR LOGS')
     capture('document')
     tap('SAVE|SALVAR')
@@ -44,4 +56,4 @@ try:
     capture('selected')
 finally:
     capture('last')
-    print(shell('logcat','-d','-t','200','AndroidRuntime:E','*:S')[-1800:])
+    print(shell('logcat','-d','AndroidRuntime:E','*:S')[-1800:])

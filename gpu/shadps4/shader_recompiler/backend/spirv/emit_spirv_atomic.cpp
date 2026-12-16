@@ -124,6 +124,19 @@ Id BufferAtomicU64(EmitContext& ctx, IR::Inst* inst, u32 handle, Id address, Id 
 Id ImageAtomicU32(EmitContext& ctx, IR::Inst* inst, u32 handle, Id coords, Id value,
                   Id (Sirit::Module::*atomic_func)(Id, Id, Id, Id, Id)) {
     const auto& texture = ctx.images[handle & 0xFFFF];
+    if (texture.is_atomic64) {
+        // 32_32 viewed as R64ui: exact for and/or/xor; add carries, min/max/swap use .y.
+        const Id pointer{
+            ctx.OpImageTexelPointer(ctx.image_u64, texture.id, coords, ctx.ConstU32(0U))};
+        const auto [scope, semantics]{AtomicArgs(ctx)};
+        Id value64{ctx.OpUConvert(ctx.U64, value)};
+        if (atomic_func == &Sirit::Module::OpAtomicAnd) {
+            const Id keep_y{ctx.Constant(ctx.U64, u64{0xFFFFFFFF00000000ULL})};
+            value64 = ctx.OpBitwiseOr(ctx.U64, value64, keep_y);
+        }
+        const Id result{(ctx.*atomic_func)(ctx.U64, pointer, scope, semantics, value64)};
+        return ctx.OpUConvert(ctx.U32[1], result);
+    }
     const Id pointer{ctx.OpImageTexelPointer(ctx.image_u32, texture.id, coords, ctx.ConstU32(0U))};
     const auto [scope, semantics]{AtomicArgs(ctx)};
     return (ctx.*atomic_func)(ctx.U32[1], pointer, scope, semantics, value);
@@ -465,6 +478,10 @@ Id EmitDataAppend(EmitContext& ctx, Id gds_dw_offset, Id exec) {
 }
 
 Id EmitDataConsume(EmitContext& ctx, Id gds_dw_offset, Id exec) {
+    UNREACHABLE_MSG("SPIR-V Instruction");
+}
+
+Id EmitDataOrderedCount(EmitContext& ctx, Id gds_dw_offset, Id exec) {
     UNREACHABLE_MSG("SPIR-V Instruction");
 }
 

@@ -26,6 +26,7 @@ class MemoryManager;
 
 namespace Vulkan {
 class GraphicsPipeline;
+class Rasterizer;
 struct SubmitInfo;
 class Runtime;
 class StagingBufferPool;
@@ -52,8 +53,9 @@ public:
     static constexpr u64 STREAM_THRESHOLD = 16_KB;
 
     explicit BufferCache(const Vulkan::Instance& instance, Vulkan::Scheduler& scheduler,
-                         Vulkan::Runtime& runtime, AmdGpu::Liverpool* liverpool,
-                         TextureCache& texture_cache, PageManager& tracker);
+                         Vulkan::Runtime& runtime, Vulkan::Rasterizer& rasterizer,
+                         AmdGpu::Liverpool* liverpool, TextureCache& texture_cache,
+                         PageManager& tracker);
     ~BufferCache();
 
     /// Returns a pointer to GDS device local buffer.
@@ -82,6 +84,7 @@ public:
     }
 
     /// Invalidates any buffer in the logical page range.
+    void MapMemory(VAddr device_addr, u64 size);
     void InvalidateMemory(VAddr device_addr, u64 size, bool assume_locks = false);
 
     /// gow3: a guest write fault at `device_addr` was handled; unprotect its neighbourhood.
@@ -159,6 +162,7 @@ private:
     };
     std::array<ImageMiss, 256> image_miss_cache{};
     Vulkan::Runtime& runtime;
+    Vulkan::Rasterizer& rasterizer;
     Vulkan::StagingBufferPool& staging_pool;
     AmdGpu::Liverpool* liverpool;
     Core::MemoryManager* memory;

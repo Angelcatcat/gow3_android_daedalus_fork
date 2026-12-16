@@ -165,7 +165,7 @@ public:
         const Image& image = slot_images[image_id];
         const u32 flags = std::atomic_ref<u32>(const_cast<u32&>(reinterpret_cast<const u32&>(image.flags)))
                               .load(std::memory_order_acquire);
-        constexpr u32 Dirty = static_cast<u32>(ImageFlagBits::Dirty);
+        constexpr u32 Dirty = static_cast<u32>(ImageFlagBits::Dirty | ImageFlagBits::StencilDirty);
         constexpr u32 Registered = static_cast<u32>(ImageFlagBits::Registered);
         constexpr u32 Aliased = static_cast<u32>(ImageFlagBits::Aliased);
         return (flags & (Dirty | Registered | Aliased)) == Registered &&
@@ -201,6 +201,7 @@ public:
         TrackImage(image_id);
         TouchImage(image);
         RefreshImage(image);
+        RefreshStencil(image);
         SynchronizeAlias(image_id);
     }
 
@@ -225,6 +226,7 @@ public:
 
     /// Reuploads image contents.
     void RefreshImage(Image& image);
+    void RefreshStencil(Image& image);
 
     /// Retrieves the sampler that matches the provided S# descriptor.
     /// extra_lod_bias: gow3, added to the S#'s bias (reduced scene rendering).
@@ -570,8 +572,23 @@ private:
     struct MetaDataInfo {
         MetaType type;
         s32 clear_mask = -1;
+        u64 owner_uid = 0;
     };
     tsl::robin_map<VAddr, MetaDataInfo> surface_metas;
+    void RegisterMeta(VAddr address, MetaDataInfo info) {
+        auto [it, inserted] = surface_metas.emplace(address, info);
+        if (inserted) return;
+        auto& current = it.value();
+        if (current.type != info.type) current = info;
+        else if (current.owner_uid != info.owner_uid) {
+            current.owner_uid = info.owner_uid;
+            current.clear_mask |= info.clear_mask;
+        }
+    }
+    void ReleaseMeta(VAddr address, u64 uid) {
+        auto it = surface_metas.find(address);
+        if (it != surface_metas.end() && it->second.owner_uid == uid) surface_metas.erase(it);
+    }
 };
 
 } // namespace VideoCore

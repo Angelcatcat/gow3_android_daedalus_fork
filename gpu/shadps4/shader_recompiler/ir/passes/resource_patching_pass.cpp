@@ -117,7 +117,8 @@ public:
             return desc.sharp_fetch == existing.sharp_fetch && desc.is_array == existing.is_array &&
                    desc.mip_fallback_mode == existing.mip_fallback_mode &&
                    desc.constant_mip_index == existing.constant_mip_index &&
-                   desc.post_op == existing.post_op;
+                   desc.post_op == existing.post_op &&
+                   desc.post_op_dw1_mask == existing.post_op_dw1_mask;
         })};
         auto& image = image_resources[index];
         image.is_atomic |= desc.is_atomic;
@@ -185,6 +186,7 @@ SharpFetch<T> ConstructSharpFetch(const SharpReference& sharp) {
     SharpFetch<T> sharp_fetch{};
     for (u32 i = 0; i < sharp.num_dwords; i++) {
         auto dword = sharp.dwords[i];
+        sharp_fetch.clear_masks[i] = sharp.clear_masks[i];
         if (dword.IsImmediate()) {
             sharp_fetch.immediates[i] = dword.U32();
         } else {
@@ -245,6 +247,9 @@ void PatchImageSharp(const ResourceDiscovery& resource, Info& info, Descriptors&
         .is_r128 = bool(inst_info.is_r128),
         .needs_native = !normalized_sample,
         .post_op = resource.sharps[0].post_op,
+        .post_op_dw1_mask = resource.sharps[0].post_op == SharpFetchPostOp::BitwiseAndDw1WithImm
+                                ? resource.sharps[0].post_op_data.dw1_mask
+                                : 0u,
     };
 
     auto image = image_res.GetSharp(info);
@@ -371,6 +376,24 @@ static IR::Use FindUniqueUser(IR::Inst* inst, auto&& pred) {
     return picked;
 }
 
+static bool HasAppendBufferLaneOffset(const IR::Inst& vx) {
+    IR::U1 exec{vx.Arg(1)};
+    for (const auto& use : vx.Uses()) {
+        const auto& [user, operand] = use;
+        if (user->GetOpcode() == IR::Opcode::MaskedBitCount32) {
+            return true;
+        }
+        if (user->GetOpcode() == IR::Opcode::IAdd32 || user->GetOpcode() == IR::Opcode::ISub32) {
+            auto vz = user->Arg(1 - operand);
+            auto [vy, is_hi] = IsMbcntWithExec(vz, exec);
+            if (!vy.IsEmpty() && !vy.IsImmediate()) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 static void RemoveAppendBufferLaneOffset(IR::Inst& vx) {
     // Attempt to detect either of the following patterns and
     // remove the lane id addition/subtraction to ds instruction.
@@ -402,7 +425,8 @@ static void RemoveAppendBufferLaneOffset(IR::Inst& vx) {
         const auto& [user, operand] = use;
         if (user->GetOpcode() == IR::Opcode::MaskedBitCount32) {
             // First pattern
-            ASSERT(vx.GetOpcode() == IR::Opcode::DataAppend);
+            ASSERT(vx.GetOpcode() == IR::Opcode::DataAppend ||
+                   vx.GetOpcode() == IR::Opcode::DataOrderedCount);
             IR::Inst* vy = user;
             auto vx_2 = IsMbcntWithExec(IR::Value{vy}, true, exec);
             ASSERT(!vx_2.IsEmpty() && vx_2 == IR::Value{&vx});
@@ -455,6 +479,29 @@ void PatchGlobalDataShareAccess(IR::Inst& inst, Info& info, Descriptors& descrip
                 ? ir.BufferAtomicIAdd(ir.Imm32(binding), inst.Arg(0), ir.Imm32(1u), {})
                 : ir.BufferAtomicISub(ir.Imm32(binding), inst.Arg(0), ir.Imm32(1u), {});
         inst.ReplaceUsesWithAndRemove(replacement);
+        return;
+    }
+
+    if (inst.GetOpcode() == IR::Opcode::DataOrderedCount) {
+        if (HasAppendBufferLaneOffset(inst)) {
+            RemoveAppendBufferLaneOffset(inst);
+            const IR::Value replacement =
+                ir.BufferAtomicIAdd(ir.Imm32(binding), inst.Arg(0), ir.Imm32(1u), {});
+            inst.ReplaceUsesWithAndRemove(replacement);
+            return;
+        }
+
+        // Wave-level ordered count: the first active lane atomically reserves and broadcasts
+        const IR::U64 active_mask = ir.Ballot(ir.Imm1(true));
+        const IR::U32 first_active_lane = ir.BallotFindLsb(active_mask);
+        const IR::U1 is_first_lane = ir.IEqual(ir.LaneId(), first_active_lane);
+        const IR::U32 num_lanes = ir.BitCount(active_mask);
+
+        const IR::U32 inc_amount{ir.Select(is_first_lane, num_lanes, ir.Imm32(0u))};
+        const IR::U32 prev_first{
+            ir.BufferAtomicIAdd(ir.Imm32(binding), inst.Arg(0), inc_amount, {})};
+        const IR::U32 prev = ir.ReadFirstLane(prev_first);
+        inst.ReplaceUsesWithAndRemove(prev);
         return;
     }
 
@@ -543,7 +590,7 @@ void PatchGlobalDataShareAccess(IR::Inst& inst, Info& info, Descriptors& descrip
     }
 }
 
-IR::U32 CalculateBufferAddress(IR::IREmitter& ir, const IR::Inst& inst, const Info& info,
+IR::U32 CalculateBufferAddress(IR::IREmitter& ir, const IR::Inst& inst,
                                const AmdGpu::Buffer& buffer, u32 stride) {
     const auto inst_info = inst.Flags<IR::BufferInstInfo>();
     const u32 inst_offset = inst_info.inst_offset.Value();
@@ -575,8 +622,6 @@ IR::U32 CalculateBufferAddress(IR::IREmitter& ir, const IR::Inst& inst, const In
         index = ir.IAdd(index, vgpr_index);
     }
     if (buffer.add_tid_enable) {
-        ASSERT_MSG(info.sw_stage == SwStage::Compute,
-                   "Thread ID buffer addressing is not supported outside of compute.");
         const IR::U32 thread_id{ir.LaneId()};
         index = ir.IAdd(index, thread_id);
     }
@@ -631,7 +676,7 @@ void PatchBufferArgs(IR::Inst& inst, Info& info) {
 
     IR::IREmitter ir{*inst.GetParent(), IR::Block::InstructionList::s_iterator_to(inst)};
     inst.SetArg(IR::LoadBufferArgs::Address,
-                CalculateBufferAddress(ir, inst, info, buffer, buffer.stride));
+                CalculateBufferAddress(ir, inst, buffer, buffer.stride));
 }
 
 IR::Value FixCubeCoords(IR::IREmitter& ir, const AmdGpu::Image& image, const IR::Value& x,
@@ -689,8 +734,9 @@ void PatchImageSampleArgs(IR::Inst& inst, Info& info, const ImageResource& image
         // The offsets are six-bit signed integers: X=[5:0], Y=[13:8], and Z=[21:16].
         IR::Value arg = get_addr_reg(addr_reg++);
         if (const IR::Inst* offset_inst = arg.TryInst()) {
-            ASSERT(offset_inst->GetOpcode() == IR::Opcode::BitCastF32U32);
-            arg = offset_inst->Arg(0);
+            arg = offset_inst->GetOpcode() == IR::Opcode::BitCastF32U32
+                      ? offset_inst->Arg(0)
+                      : IR::Value{ir.BitCast<IR::U32>(IR::F32{arg})};
         }
 
         const auto read = [&](u32 off) -> IR::U32 {

@@ -294,6 +294,7 @@ public:
     Id subgroup_lt_mask{};
     Id image_u32{};
     Id image_f32{};
+    Id image_u64{};
 
     Id shared_memory_u16{};
     Id shared_memory_u32{};
@@ -319,6 +320,7 @@ public:
         AmdGpu::ImageType view_type;
         bool is_integer = false;
         bool is_storage = false;
+        bool is_atomic64 = false;
         MipStorageFallbackMode mip_fallback_mode{};
     };
 

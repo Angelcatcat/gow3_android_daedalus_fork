@@ -211,6 +211,8 @@ struct DepthBuffer {
     } z_info;
     struct {
         StencilFormat format : 1;
+        u32 : 19;
+        u32 tile_mode_index : 3;
     } stencil_info;
     u32 z_read_base;
     u32 stencil_read_base;
@@ -270,6 +272,14 @@ struct DepthBuffer {
 
     u32 NumBits() const {
         return z_info.format == ZFormat::Z32Float ? 32 : 16;
+    }
+
+    TileMode GetStencilTileMode() const {
+        return static_cast<TileMode>(stencil_info.tile_mode_index);
+    }
+
+    u32 GetStencilSliceSize() const {
+        return (depth_slice.tile_max + 1) * 64 * NumSamples();
     }
 
     u32 GetDepthSliceSize() const {

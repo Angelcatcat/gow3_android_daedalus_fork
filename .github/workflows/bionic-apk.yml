@@ -45,6 +45,8 @@ jobs:
           python -m unittest discover -s tests -p 'test_gow2018*.py'
           g++ -std=c++20 -pthread tests/test_fiber_bionic.cpp -o "$RUNNER_TEMP/fiber"
           "$RUNNER_TEMP/fiber"
+          g++ -std=c++20 tests/gow2018_stack.cpp -o "$RUNNER_TEMP/stack"
+          "$RUNNER_TEMP/stack"
           gcc -std=c11 -O2 -I. -Isrc -ffunction-sections -fdata-sections -Wl,--gc-sections tests/gow2018_prt.c -pthread -o "$RUNNER_TEMP/prt"
           "$RUNNER_TEMP/prt"
           gcc -std=c11 -O2 -I. -Isrc -ffunction-sections -fdata-sections -Wl,--gc-sections tests/gow2018_stream.c -pthread -o "$RUNNER_TEMP/stream"

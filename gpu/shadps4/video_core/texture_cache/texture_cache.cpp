@@ -636,6 +636,9 @@ void TextureCache::InvalidateMemoryFromGPU(VAddr address, size_t max_size) {
         // Ensure image is reuploaded when accessed again.
         InvalidateAlias(image);
         image.flags |= ImageFlagBits::GpuDirty;
+        if (const ImageId depth_id = GetAssociatedDepth(image)) {
+            slot_images[depth_id].flags |= ImageFlagBits::StencilDirty;
+        }
     });
 }
 
@@ -1265,14 +1268,14 @@ ImageView& TextureCache::FindRenderTarget(ImageId image_id, const ImageDesc& des
 
     // Register meta data for this color buffer
     if (desc.info.meta_info.cmask_addr) {
-        surface_metas.emplace(desc.info.meta_info.cmask_addr,
-                              MetaDataInfo{.type = MetaType::CMask});
+        RegisterMeta(desc.info.meta_info.cmask_addr,
+                              MetaDataInfo{.type = MetaType::CMask, .owner_uid = image.image_uid});
         image.info.meta_info.cmask_addr = desc.info.meta_info.cmask_addr;
     }
 
     if (desc.info.meta_info.fmask_addr) {
-        surface_metas.emplace(desc.info.meta_info.fmask_addr,
-                              MetaDataInfo{.type = MetaType::FMask});
+        RegisterMeta(desc.info.meta_info.fmask_addr,
+                              MetaDataInfo{.type = MetaType::FMask, .owner_uid = image.image_uid});
         image.info.meta_info.fmask_addr = desc.info.meta_info.fmask_addr;
     }
 
@@ -1287,9 +1290,9 @@ ImageView& TextureCache::FindDepthTarget(ImageId image_id, const ImageDesc& desc
 
     // Register meta data for this depth buffer
     if (desc.info.meta_info.htile_addr) {
-        surface_metas.emplace(desc.info.meta_info.htile_addr,
+        RegisterMeta(desc.info.meta_info.htile_addr,
                               MetaDataInfo{.type = MetaType::HTile,
-                                           .clear_mask = image.info.meta_info.htile_clear_mask});
+                                           .clear_mask = image.info.meta_info.htile_clear_mask, .owner_uid = image.image_uid});
         image.info.meta_info.htile_addr = desc.info.meta_info.htile_addr;
     }
 
@@ -1316,6 +1319,47 @@ ImageView& TextureCache::FindDepthTarget(ImageId image_id, const ImageDesc& desc
     }
 
     return image.FindView(desc.view_info, false);
+}
+
+void TextureCache::RefreshStencil(Image& image) {
+    if (False(image.flags & ImageFlagBits::StencilDirty)) {
+        return;
+    }
+    image.flags &= ~ImageFlagBits::StencilDirty;
+    if (image.info.num_samples > 1 || !image.info.stencil_addr || !image.info.stencil_size ||
+        !(image.aspect_mask & vk::ImageAspectFlagBits::eStencil)) {
+        return;
+    }
+
+    // Describe the stencil plane as an 8-bit image of the same dimensions.
+    ImageInfo info = image.info;
+    info.tile_mode = info.stencil_tile_mode;
+    info.array_mode = AmdGpu::GetArrayMode(info.tile_mode);
+    info.num_bits = 8;
+    info.guest_address = info.stencil_addr;
+    info.guest_size = info.stencil_size;
+    info.mips_layout[0].size = info.stencil_size;
+
+    scheduler.EndRendering();
+    const auto [in_buffer, in_offset] =
+        buffer_cache.ObtainBufferForImage(info.guest_address, info.guest_size);
+    const auto [buffer, offset] = tile_manager.DetileImage(in_buffer, in_offset, info);
+    const auto& mip = info.mips_layout[0];
+    const vk::BufferImageCopy copy = {
+        .bufferOffset = offset,
+        .bufferRowLength = mip.pitch,
+        .bufferImageHeight = mip.height,
+        .imageSubresource{
+            .aspectMask = vk::ImageAspectFlagBits::eStencil,
+            .mipLevel = 0,
+            .baseArrayLayer = 0,
+            .layerCount = info.resources.layers,
+        },
+        .imageOffset = {0, 0, 0},
+        .imageExtent = {std::min<u32>(mip.pitch, info.size.width),
+                        std::min<u32>(mip.height, info.size.height), 1},
+    };
+    runtime.UploadImage(&image, buffer, {&copy, 1});
 }
 
 void TextureCache::RefreshImage(Image& image) {
@@ -1789,13 +1833,13 @@ void TextureCache::DeleteImage(ImageId image_id) {
     // Remove any registered meta areas.
     const auto& meta_info = image.info.meta_info;
     if (meta_info.cmask_addr) {
-        surface_metas.erase(meta_info.cmask_addr);
+        ReleaseMeta(meta_info.cmask_addr, image.image_uid);
     }
     if (meta_info.fmask_addr) {
-        surface_metas.erase(meta_info.fmask_addr);
+        ReleaseMeta(meta_info.fmask_addr, image.image_uid);
     }
     if (meta_info.htile_addr) {
-        surface_metas.erase(meta_info.htile_addr);
+        ReleaseMeta(meta_info.htile_addr, image.image_uid);
     }
 
     {

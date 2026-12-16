@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "shader_recompiler/gow_image_caps.h"
 #include "common/logging/log.h"
 #include "shader_recompiler/resource.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
@@ -55,6 +56,11 @@ ImageViewInfo::ImageViewInfo(const AmdGpu::Image& image, const Shader::ImageReso
         nfmt = AmdGpu::NumberFormat::Unorm;
     }
     format = Vulkan::LiverpoolToVK::SurfaceFormat(dfmt, nfmt);
+    if (Shader::gow_r64_image_atomics && desc.is_atomic && dfmt == AmdGpu::DataFormat::Format32_32 &&
+        nfmt == AmdGpu::NumberFormat::Uint) {
+        // Matches the R64ui image the shader recompiler declares for 32_32 atomics.
+        format = vk::Format::eR64Uint;
+    }
     if (desc.is_depth) {
         format = Vulkan::LiverpoolToVK::PromoteFormatToDepth(format);
     }

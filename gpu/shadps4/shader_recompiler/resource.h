@@ -28,6 +28,7 @@ struct SharpFetch {
 
     std::array<u32, N> immediates;
     std::array<SharpLocation, N> offsets;
+    std::array<u32, N> clear_masks{};
     u8 load_mask;
 
     bool operator==(const SharpFetch&) const = default;
@@ -43,7 +44,7 @@ struct SharpFetch {
         }
         std::array<u32, num_dwords> out_dw;
         for (u32 i = 0; i < num_dwords; i++) {
-            out_dw[i] = (mask & 1) ? flatbuf[offsets[i]] : immediates[i];
+            out_dw[i] = ((mask & 1) ? flatbuf[offsets[i]] : immediates[i]) & ~clear_masks[i];
             mask >>= 1;
         }
         std::memcpy(out, out_dw.data(), sizeof(out_dw));
@@ -58,6 +59,7 @@ enum class SharpFetchPostOp : u8 {
     OffsetByProgramBase,
     // For images,
     ConvertCubeTo2DArray,
+    BitwiseAndDw1WithImm,
     // For samplers
     DisableAnisoIfSingleLod,
     ForceRepeatXyzClamp,
@@ -125,6 +127,7 @@ struct ImageResource {
     u8 constant_mip_index{};
     MipStorageFallbackMode mip_fallback_mode{};
     SharpFetchPostOp post_op{};
+    u32 post_op_dw1_mask{};
 
     constexpr AmdGpu::Image GetSharp(const auto& info) const noexcept {
         AmdGpu::Image image{};
@@ -134,6 +137,8 @@ struct ImageResource {
         if (post_op == SharpFetchPostOp::ConvertCubeTo2DArray) {
             image.type = u64(AmdGpu::ImageType::Color2DArray);
             image.depth = (image.depth + 1) * 6 - 1;
+        } else if (post_op == SharpFetchPostOp::BitwiseAndDw1WithImm) {
+            reinterpret_cast<u32*>(&image)[1] &= post_op_dw1_mask;
         }
         if (!image.Valid()) {
             image = AmdGpu::Image::Null(is_depth);

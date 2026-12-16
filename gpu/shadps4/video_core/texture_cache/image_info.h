@@ -89,6 +89,7 @@ struct ImageInfo {
 
     VAddr stencil_addr{};
     u32 stencil_size{};
+    AmdGpu::TileMode stencil_tile_mode{};
 };
 
 } // namespace VideoCore

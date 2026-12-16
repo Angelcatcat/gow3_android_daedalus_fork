@@ -24,6 +24,7 @@
 #include <FEXCore/Utils/TypeDefines.h>
 
 #include <array>
+#include "guest_stack_args.h"
 #include <atomic>
 #include <cstddef>
 #include <cstdio>
@@ -106,7 +107,7 @@ constexpr size_t DefaultStack = 1024 * 1024;
 // slots beyond the caller's frame.
 constexpr size_t StackHeadroom = 256;
 // Stack argument slots copied for host functions: x6, x7 and then AAPCS64 stack slots.
-constexpr unsigned HostStackSlots = 10;
+constexpr unsigned HostStackSlots = GowGuest::StackSlots;
 
 struct GuestThread {
     InternalThreadState* thread;
@@ -182,7 +183,8 @@ void CallHost(CPUState& s, void* fn) {
     args.x[3] = s.gregs[REG_R10];
     args.x[4] = s.gregs[REG_R8];
     args.x[5] = s.gregs[REG_R9];
-    const auto* stack = reinterpret_cast<const uint64_t*>(s.gregs[REG_RSP] + 8);
+    uint64_t scratch[HostStackSlots];
+    const auto* stack = GowGuest::StackArgs(s.gregs[REG_RSP],scratch);
     args.x[6] = stack[0];
     args.x[7] = stack[1];
     args.stack_count = HostStackSlots - 2;

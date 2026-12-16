@@ -27,9 +27,67 @@ internal object LogArchive {
     fun stamp(now: Date = Date()): String = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(now)
 
     /** 将整个 [logs] 目录树写入 [target] 的 zip，条目保留 `logs/` 前缀。 */
+    // Build on export only. Keep the full native trace alongside this bounded index.
+    private fun graphicsSummary(file: File): ByteArray? {
+        if (!file.isFile) return null
+        val header = linkedSetOf<String>()
+        val samples = linkedSetOf<String>()
+        val windows = java.util.ArrayDeque<String>()
+        var unresolved = 0L
+        var indexed = 0L
+        var wrongSource = 0L
+        var errors = 0L
+        var seen = false
+        val counts = Regex("indexed=([0-9]+) unresolved=([0-9]+)")
+        file.forEachLine { line ->
+            when {
+                line.startsWith("GOW2018 GPU: dynamic constants=") -> {
+                    seen = true
+                    header.add(line.take(300))
+                }
+                line.startsWith("Bachata S4 ") || line.startsWith("GOW2018 CUSA") ||
+                line.startsWith("Bionic: driver=") || line.startsWith("Vulkan: Adreno") ||
+                line.startsWith("Pipeline warm-up: ") -> if (header.size < 16) header.add(line.take(300))
+                line.startsWith("GOW2018 SRT:") -> {
+                    counts.find(line)?.let { m ->
+                        indexed += m.groupValues[1].toLong()
+                        val missed = m.groupValues[2].toLong()
+                        unresolved += missed
+                        if (missed > 0 && samples.size < 320) samples.add(line.take(300))
+                    }
+                }
+                line.startsWith("GOW2018 bind:") && samples.size < 320 -> samples.add(line.take(300))
+                line.startsWith("GOW2018 window:") || line.startsWith("Frame stats:") ||
+                line.startsWith("Guest fault") || line.startsWith("STOP:") -> {
+                    if (windows.size == 80) windows.removeFirst()
+                    windows.addLast(line.take(420))
+                }
+                line.contains("Sharp source was not flatenned") -> wrongSource++
+            }
+            if (line.contains("<Error>") || line.contains("<Critical>")) errors++
+        }
+        if (!seen) return null
+        return buildString {
+            appendLine("GOW 2018 | GPU | " + file.name)
+            header.forEach { appendLine(it) }
+            appendLine("Shader compilation | indexed=$indexed unresolved=$unresolved missingWords=$wrongSource")
+            appendLine("Native error lines=$errors")
+            appendLine("Recent windows | null bindings may be intentional")
+            windows.forEach { appendLine(it) }
+            appendLine("Samples | missingMask indicates unresolved descriptor words")
+            samples.forEach { appendLine(it) }
+        }.toByteArray(Charsets.UTF_8)
+    }
+
     fun pack(logs: File, target: File) {
         val root = logs.parentFile ?: throw IllegalStateException("logs has no parent directory")
         ZipOutputStream(target.outputStream().buffered()).use { zip ->
+            val summary = runCatching { graphicsSummary(File(logs, "android-game.log")) }.getOrNull()
+            if (summary != null && !File(logs, "graphics-summary.txt").exists()) {
+                zip.putNextEntry(ZipEntry("logs/graphics-summary.txt"))
+                zip.write(summary)
+                zip.closeEntry()
+            }
             logs.walkTopDown().forEach { file ->
                 val relative = file.relativeTo(root).invariantSeparatorsPath
                 if (file.isDirectory) {

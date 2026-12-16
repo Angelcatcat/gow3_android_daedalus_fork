@@ -6,6 +6,7 @@
 #include <cstdio>
 #endif
 #include <chrono>
+#include "video_core/gow_graphics_log.h"
 #include <pthread.h>
 #ifndef _WIN32
 #include <sys/resource.h>
@@ -1645,6 +1646,10 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
         }
         case PM4ItOpcode::SetQueueReg: {
             const auto* set_data = reinterpret_cast<const PM4CmdSetQueueReg*>(header);
+            GowGraphicsLog::packets.fetch_add(1, std::memory_order_relaxed);
+            static std::atomic<unsigned> repeated{};
+            if (set_data->vqid.Value() == 4 && set_data->reg_offset.Value() == 0xb &&
+                repeated.fetch_add(1, std::memory_order_relaxed) >= 2) break;
             LOG_WARNING(Render, "Encountered compute SetQueueReg: vqid = {}, reg_offset = {:#x}",
                         set_data->vqid.Value(), set_data->reg_offset.Value());
             break;

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "video_core/gow_graphics_log.h"
 #include <xxhash.h>
 #include "video_core/renderer_vulkan/ui_composition.h"
 #include "gow3_toggles.h"
@@ -2205,6 +2206,9 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
                                      memory->ClampRangeSize(vsharp.base_address, vsharp.GetSize()));
             }
             if (vsharp.base_address == 0 || vsharp.GetSize() == 0) {
+                GowGraphicsLog::Record(GowGraphicsLog::EmptyBuffer, unsigned(stage.sw_stage),
+                    stage.pgm_hash, buffer_index, vsharp.base_address, vsharp.GetSize(), 0,
+                    GowGraphicsLog::Missing(desc.sharp_fetch, 4));
                 buffer_infos.emplace_back(VK_NULL_HANDLE, 0, VK_WHOLE_SIZE);
             } else {
                 // shadPS4 #5770: avoid repeatedly tracking the adjacent Wwise heap.
@@ -2213,6 +2217,8 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
                                                 : vsharp.GetSize();
                 const u64 size = memory->ClampRangeSize(vsharp.base_address, requested);
                 if (size != requested) {
+                    GowGraphicsLog::Record(GowGraphicsLog::ShortBuffer, unsigned(stage.sw_stage),
+                        stage.pgm_hash, buffer_index, vsharp.base_address, requested, size);
                     LOG_DEBUG(Render, "Clamped size from {} to {} for stage {:#x}",
                               requested, size, stage.pgm_hash);
                 }
@@ -2336,6 +2342,9 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
         const auto data_fmt = tsharp.GetDataFmt();
         const auto num_fmt = tsharp.GetNumberFmt();
         if (tsharp.Address() == 0 || data_fmt == AmdGpu::DataFormat::FormatInvalid) {
+            GowGraphicsLog::Record(GowGraphicsLog::EmptyTexture, unsigned(stage.sw_stage),
+                stage.pgm_hash, image_index, tsharp.Address(), 0, 0,
+                GowGraphicsLog::Missing(image_desc.sharp_fetch, image_desc.is_r128 ? 4 : 8));
             image_bindings.emplace_back(VideoCore::ImageId{}, &image_desc_storage.emplace_back());
             image_binding_entries.push_back(nullptr);
             binding_proxy_ok.push_back(false);
@@ -2345,6 +2354,8 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
 
         if (!memory->IsValidGpuMapping(tsharp.Address(), 0) ||
             !IsKnownFormat(data_fmt, num_fmt)) {
+            GowGraphicsLog::Record(GowGraphicsLog::InvalidTexture, unsigned(stage.sw_stage),
+                stage.pgm_hash, image_index, tsharp.Address(), 0, 0);
             LOG_WARNING(Render_Vulkan,
                         "Rejecting invalid T# address={:#x}, pitch={}, width={}, "
                         "data_format={}, num_format={}",

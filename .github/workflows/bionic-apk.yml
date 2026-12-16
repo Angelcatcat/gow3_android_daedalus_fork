@@ -41,6 +41,10 @@ jobs:
           targets: aarch64-linux-android
       - name: Source and native preparation tests
         run: |
+          if command -v kotlinc >/dev/null; then
+            kotlinc android-launcher/app/src/main/java/com/gow3/android/data/LogArchive.kt tests/GowGraphicsArchive.kt -include-runtime -d "$RUNNER_TEMP/log-test.jar"
+            java -jar "$RUNNER_TEMP/log-test.jar" "$(mktemp -d)"
+          fi
           python -m pip install unicorn==2.1.4
           PYTHONPATH=tests python -m unittest -v test_android_bachata_optimizations.BachataOptimizationTests.test_native_srt_instructions test_android_bachata_optimizations.BachataOptimizationTests.test_native_fault_falls_back_and_keeps_cache_layout
           python -m unittest discover -s tests -p 'test_gow2018*.py'

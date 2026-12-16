@@ -928,6 +928,21 @@ static bool EmitComputeOffsetOp(SrtProgram& p, PassInfo& pass_info, IR::Inst* in
 static bool ComputeOffset(SrtProgram& p, PassInfo& pass_info, const IR::Value& off_dw) {
     auto inst = off_dw.Inst();
     switch (inst->GetOpcode()) {
+    case IR::Opcode::Phi: {
+        // Uniform incoming offsets are independent of the execution path (#5673).
+        if (!inst->NumArgs()) return false;
+        const auto first = inst->Arg(0);
+        for (size_t i = 1; i < inst->NumArgs(); ++i) {
+            if (inst->Arg(i) != first) return false;
+        }
+        // Do not follow a loop back edge into the same offset expression.
+        if (!first.IsImmediate()) {
+            const auto op = first.Inst()->GetOpcode();
+            if (op != IR::Opcode::GetUserData && op != IR::Opcode::ReadConst &&
+                op != IR::Opcode::ReadConstBuffer) return false;
+        }
+        return EmitOperand(p, pass_info, first);
+    }
     case IR::Opcode::GetUserData:
         p.insert(p.end(), {OpUserData, static_cast<u32>(inst->Arg(0).ScalarReg())});
         return true;

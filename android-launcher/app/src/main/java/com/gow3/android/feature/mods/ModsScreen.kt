@@ -43,6 +43,9 @@ internal fun ModsScreen() {
         Text("GOD OF WAR   /   CUSA07408   ·   01.35",color=colors.gold,fontSize=12.sp)
         Text(tr("Correção de memória de 39 bits sempre ativa. O jogo usa o novo endereço após validar o eboot.",
             "The 39-bit memory fix is always on. The new address is applied after eboot validation."),color=colors.textMuted)
+        Toggle(tr("Correção de iluminação (DMA)", "Lighting fix (DMA)"), ini["gow2018_dma"] != "0") {
+            save(mapOf("gow2018_dma" to if(it) "1" else "0"))
+        }
         Text(tr("Perfis do Bachata","Bachata presets"),color=colors.gold,fontWeight=FontWeight.Bold)
         for ((label,mode,reduced) in listOf(
             Triple(tr("720p · Gráficos baixos","720p · Low graphics"),"720p",true),

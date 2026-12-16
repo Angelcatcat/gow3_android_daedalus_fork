@@ -283,6 +283,20 @@ public:
         return std::nullopt;
     }
 
+    // shadPS4 #5046 / #5778. A fast clear and an expanded color target
+    // have different masks. Never read stale guest backing for either.
+    std::optional<u32> CmaskWord(VAddr address) const {
+        const auto it = surface_metas.find(address);
+        if (it == surface_metas.end() || it->second.type != MetaType::CMask) return std::nullopt;
+        if (it->second.clear_mask == -1) return 0u;
+        switch (it->second.samples) {
+        case 1: case 8: return 0xffffffffu;
+        case 2: return 0xddddddddu;
+        case 4: return 0xeeeeeeeeu;
+        default: return std::nullopt;
+        }
+    }
+
     /// Returns true if a slice of the specified metadata surface has been cleared.
     bool IsMetaCleared(VAddr address, u32 slice) const {
         const auto& it = surface_metas.find(address);
@@ -572,6 +586,7 @@ private:
     struct MetaDataInfo {
         MetaType type;
         s32 clear_mask = -1;
+        u32 samples = 1;
         u64 owner_uid = 0;
     };
     tsl::robin_map<VAddr, MetaDataInfo> surface_metas;
@@ -579,7 +594,7 @@ private:
         auto [it, inserted] = surface_metas.emplace(address, info);
         if (inserted) return;
         auto& current = it.value();
-        if (current.type != info.type) current = info;
+        if (current.type != info.type || current.samples != info.samples) current = info;
         else if (current.owner_uid != info.owner_uid) {
             current.owner_uid = info.owner_uid;
             current.clear_mask |= info.clear_mask;

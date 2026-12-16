@@ -22,6 +22,7 @@
 #include "common/thread.h"
 #include "gow3_overlay.h"
 #include "core/emulator_settings.h"
+#include "shader_recompiler/gow_image_caps.h"
 #include "shader_recompiler/frontend/fetch_shader.h"
 #include "shader_recompiler/info.h"
 #include "video_core/cache_storage.h"
@@ -32,9 +33,13 @@
 
 namespace Serialization {
 /* You should increment versions below once corresponding serialization scheme is changed. */
-static constexpr u32 ShaderBinaryVersion = 8u; // gow3: interpolated integer fix (Pascal)
+// Cached SPIR-V and descriptor layouts depend on the active Vulkan paths.
+static u32 GowShaderVersion() {
+    return 16u + u32(EmulatorSettings.IsDirectMemoryAccessEnabled()) +
+           2u * u32(Shader::gow_r64_image_atomics);
+}
 static constexpr u32 ShaderMetaVersion = 8u; // gow3: ImageResource::needs_native
-static constexpr u32 PipelineKeyVersion = 6u; // gow3: Info layout (ImageResource::needs_native)
+static constexpr u32 PipelineKeyVersion = 7u; // gow3: Info layout (ImageResource::needs_native)
 } // namespace Serialization
 
 namespace Vulkan {
@@ -596,7 +601,7 @@ void RegisterShaderMeta(const Shader::Info& info,
     Serialization::Writer meta{ar};
 
     meta.Write(Serialization::ShaderMetaVersion);
-    meta.Write(Serialization::ShaderBinaryVersion);
+    meta.Write(Serialization::GowShaderVersion());
 
     meta.Write(perm_hash);
     meta.Write(perm_idx);
@@ -631,7 +636,7 @@ bool LoadShaderMeta(Serialization::Archive& ar, Shader::Info& info,
 
     u32 binary_version{};
     meta.Read(binary_version);
-    if (binary_version != Serialization::ShaderBinaryVersion) {
+    if (binary_version != Serialization::GowShaderVersion()) {
         return false;
     }
 

@@ -4,6 +4,7 @@
 #include "shader_recompiler/gow_image_caps.h"
 #include <boost/container/static_vector.hpp>
 #include <fmt/format.h>
+#include <cstdio>
 #include <fmt/ranges.h>
 
 #include "common/assert.h"
@@ -454,6 +455,13 @@ bool Instance::CreateDevice() {
     const auto vk11_features = feature_chain.get<vk::PhysicalDeviceVulkan11Features>();
     vk12_features = feature_chain.get<vk::PhysicalDeviceVulkan12Features>();
     vk13_features = feature_chain.get<vk::PhysicalDeviceVulkan13Features>();
+    EmulatorSettings.gow_dma = EmulatorSettingsImpl::Flag("GOW3_DIRECT_MEMORY_ACCESS", false) &&
+        features.shaderInt64 && vk12_features.bufferDeviceAddress &&
+        features.vertexPipelineStoresAndAtomics && features.fragmentStoresAndAtomics;
+    std::fprintf(stderr, "GOW2018 GPU: dynamic constants=%d BDA=%d int64=%d vertex stores=%d fragment stores=%d R64 atomics=%d\n",
+                 int(EmulatorSettings.gow_dma), int(vk12_features.bufferDeviceAddress),
+                 int(features.shaderInt64), int(features.vertexPipelineStoresAndAtomics),
+                 int(features.fragmentStoresAndAtomics), int(shader_image_atomic_int64));
     // gow3: DLSS (optional bridge DLL) needs its own device extensions on NVIDIA GPUs.
     std::vector<const char*> dlss_extensions;
     if (Dlss* dlss = Dlss::Get()) {

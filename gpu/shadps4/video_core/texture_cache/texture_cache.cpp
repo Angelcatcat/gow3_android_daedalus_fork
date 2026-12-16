@@ -1269,7 +1269,7 @@ ImageView& TextureCache::FindRenderTarget(ImageId image_id, const ImageDesc& des
     // Register meta data for this color buffer
     if (desc.info.meta_info.cmask_addr) {
         RegisterMeta(desc.info.meta_info.cmask_addr,
-                              MetaDataInfo{.type = MetaType::CMask, .owner_uid = image.image_uid});
+                              MetaDataInfo{.type = MetaType::CMask, .samples = desc.info.num_samples, .owner_uid = image.image_uid});
         image.info.meta_info.cmask_addr = desc.info.meta_info.cmask_addr;
     }
 

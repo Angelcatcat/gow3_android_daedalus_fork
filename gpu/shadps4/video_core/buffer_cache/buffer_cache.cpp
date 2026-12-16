@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <chrono>
+#include <atomic>
+#include <cstdio>
 #include <array>
 #include <map>
 #include <unordered_map>
@@ -102,6 +104,8 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
     bda_pagetable_buffer = std::make_unique<Buffer>(
         instance, 0, bda_pagetable_size, MemoryType::DeviceLocal, "BDA Page Table Buffer");
     runtime.FillBuffer(bda_pagetable_buffer.get(), 0u, bda_pagetable_size, 0u);
+    auto* faults = GetFaultBuffer();
+    runtime.FillBuffer(faults, 0u, faults->SizeBytes(), 0u);
 }
 
 BufferCache::~BufferCache() = default;
@@ -665,6 +669,14 @@ bool BufferCache::SynchronizeMemoryFromImage(const Buffer* arena, VAddr device_a
         if (*type == TextureCache::MetaType::HTile) {
             static constexpr u32 ZmaskUncompressed = 0xf;
             runtime.FillBuffer(arena, arena->Offset(device_addr), size, ZmaskUncompressed);
+            return true;
+        } else if (const auto word = texture_cache.CmaskWord(device_addr);
+                   word && (device_addr & 3u) == 0 && size && (size & 3u) == 0) {
+            static std::atomic<unsigned> seen{0};
+            if (seen.fetch_add(1, std::memory_order_relaxed) < 4)
+                std::fprintf(stderr, "GOW2018 GPU: CMask addr=%#llx bytes=%u value=%#x\n",
+                             static_cast<unsigned long long>(device_addr), size, *word);
+            runtime.FillBuffer(arena, arena->Offset(device_addr), size, *word);
             return true;
         } else {
             LOG_WARNING(Render_Vulkan, "Unhandled metadata type {}", magic_enum::enum_name(*type));

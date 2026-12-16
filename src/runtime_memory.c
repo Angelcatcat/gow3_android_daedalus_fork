@@ -366,10 +366,34 @@ static void drop_range(uintptr_t start, uintptr_t end) {
     }
     vma_erase(i,n);
 }
+/* GOW 01.35 requests a 472 GiB PRT aperture and suggests 0x9900000000
+ * for worker stacks. Track the aperture in the guest VMA tree only. Its
+ * first pages stay addressable, with room below for ordinary allocations
+ * and the Bachata fixed page at 0x4f80000000. */
+#define GOW_PRT_SIZE UINT64_C(0x7600000000)
+#define GOW_PRT_BASE UINT64_C(0x5000000000)
+#define GOW_HOST_END UINT64_C(0x6000000000)
+#define GOW_SPARSE UINT64_MAX
+static int sparse_reservation(size_t i) {
+    return i<vma_count && vmas[i].kind==KIND_RESERVED && vmas[i].phys==GOW_SPARSE;
+}
 /* Places a host mapping; with MAP_FIXED it replaces what the guest had there. */
 static int32_t place(void **inout, uint64_t size, int prot, int flags, uint64_t alignment,
                      int kind, int type, uint64_t phys) {
     uintptr_t address=(uintptr_t)*inout;
+#ifndef _WIN32
+    if (!(flags & MAP_FIXED_FLAG)) {
+        if (kind==KIND_RESERVED && size==GOW_PRT_SIZE) {
+            address=find_free(GOW_PRT_BASE,size,alignment);
+            if (!address || vma_insert(vma_index(address),(Vma){address,address+size,
+                    KIND_RESERVED,0,0,GOW_SPARSE,{0}})) return NO_MEMORY;
+            *inout=(void *)address;
+            printf("GOW2018: sparse PRT reservation %p, %" PRIu64 " bytes\n",*inout,size);
+            return 0;
+        }
+        if (address>=GOW_HOST_END) address=USER_MIN;
+    }
+#endif
     if (flags & MAP_FIXED_FLAG) {
         if (!address || address%PAGE) return INVALID;
         if ((flags & MAP_NO_OVERWRITE) && overlaps(address,address+size,1)) return NO_MEMORY;
@@ -377,6 +401,19 @@ static int32_t place(void **inout, uint64_t size, int prot, int flags, uint64_t 
         address=find_free(address,size,alignment);
         if (!address) return NO_MEMORY;
     }
+#ifndef _WIN32
+    if (address>=GOW_HOST_END || size>GOW_HOST_END-address) {
+        fprintf(stderr,"GOW2018: map exceeds host range %p size=%" PRIu64 "\n",(void*)address,size);
+        return NO_MEMORY;
+    }
+    size_t vi=vma_index(address);
+    if (sparse_reservation(vi) && vmas[vi].start<=address) {
+        if (address+size>vmas[vi].end || kind==KIND_RESERVED) return NO_MEMORY;
+        void *mapped=mmap((void*)address,size,host_prot(prot),MAP_SHARED|MAP_FIXED_NOREPLACE,pool_fd,(off_t)phys);
+        if (mapped==MAP_FAILED) return NO_MEMORY;
+        if (mapped!=(void*)address) { munmap(mapped,size); return NO_MEMORY; }
+    } else
+#endif
     if (host_map(address,size,host_prot(prot),kind==KIND_RESERVED,phys)) return NO_MEMORY;
     void *mapped=(void *)address;
     drop_range(address,address+size);
@@ -463,7 +500,7 @@ static int32_t unmap_locked(uintptr_t start, uint64_t size) {
         }
     for (size_t i=vma_index(start); i<vma_count && vmas[i].start<end; ++i) {
         uintptr_t a=vmas[i].start>start ? vmas[i].start : start, b=vmas[i].end<end ? vmas[i].end : end;
-        if (host_unmap(a,b-a)) return INVALID;
+        if (!sparse_reservation(i) && host_unmap(a,b-a)) return INVALID;
     }
     drop_range(start,end);
     return 0;

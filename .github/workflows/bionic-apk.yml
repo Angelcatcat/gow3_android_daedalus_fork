@@ -47,6 +47,8 @@ jobs:
           "$RUNNER_TEMP/fiber"
           gcc -std=c11 -O2 -I. -Isrc -ffunction-sections -fdata-sections -Wl,--gc-sections tests/gow2018_prt.c -pthread -o "$RUNNER_TEMP/prt"
           "$RUNNER_TEMP/prt"
+          gcc -std=c11 -O2 -I. -Isrc -ffunction-sections -fdata-sections -Wl,--gc-sections tests/gow2018_stream.c -pthread -o "$RUNNER_TEMP/stream"
+          "$RUNNER_TEMP/stream"
           bash tools/android/bionic/build_prepare.sh host
           python -m unittest discover -s tests -p 'test_bionic_prepare.py'
           python -m compileall -q tools/android/bionic scripts

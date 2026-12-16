@@ -62,6 +62,23 @@ typedef struct { uint64_t target, kind, value, addend; } Reloc;
 static char (*names)[128];
 static uint64_t import_count;
 static unsigned char *image;
+#if !defined(GUEST_CPU_NATIVE) && !defined(_WIN32)
+#include "gow2018_stream.h"
+static void stream_header(GuestRegs *r) {
+    if (gow_header_step(r,(uintptr_t)image)) return;
+    static unsigned failures;
+    unsigned n=__atomic_add_fetch(&failures,1,__ATOMIC_RELAXED);
+    if (n>12 && (n&(n-1))) return;
+    uintptr_t frame=r->gpr[GUEST_RBP],ret=0;
+    struct iovec local={&ret,sizeof(ret)},remote={(void*)(frame+8),sizeof(ret)};
+    if (process_vm_readv(getpid(),&local,1,&remote,1,0)!=sizeof(ret)) ret=0;
+    fprintf(stderr,"GOW2018: rejected unmapped block #%u src=%#" PRIx64 " caller=%#" PRIxPTR
+                   " r12=%#" PRIx64 " r13=%#" PRIx64 " r14=%#" PRIx64 " r15=%#" PRIx64 "\n",
+            n,r->gpr[GUEST_RSI],ret ? ret-(uintptr_t)image : 0,r->gpr[GUEST_R12],
+            r->gpr[GUEST_R13],r->gpr[GUEST_R14],r->gpr[GUEST_R15]);
+    if (n<=4) runtime_stream_report(r->gpr[GUEST_RSI]);
+}
+#endif
 static size_t page_size;
 typedef struct { uint64_t base, size, init, tls_address, tls_memsz, tls_filesz, tls_module; } LinkedModule;
 static LinkedModule modules[16];
@@ -256,6 +273,12 @@ static void fault(int sig, siginfo_t *info, void *context) {
     else
         snprintf(line, sizeof(line), "Fault (signal %d) at RIP %p, address %p\n", sig, (void *)rip, info->si_addr);
     { ssize_t written_=write(2, line, strlen(line)); (void)written_; }
+    if (in_guest==GUEST_CPU_IN_GUEST) {
+        snprintf(line,sizeof(line),"Guest fault detail: code=%d rdi=%#lx rsi=%#lx rbx=%#lx rbp=%#lx rsp=%#lx\n",info->si_code,
+            (unsigned long)regs.gpr[GUEST_RDI],(unsigned long)regs.gpr[GUEST_RSI],(unsigned long)regs.gpr[GUEST_RBX],
+            (unsigned long)regs.gpr[GUEST_RBP],(unsigned long)regs.gpr[GUEST_RSP]);
+        ssize_t consumed=write(2,line,strlen(line)); (void)consumed;
+    }
     if (gpu_enabled) gow3gpu_dump_guest_writes(context);
     /* Host call chain (frames with unwind info; guest frames end it). */
     void *frames[32];
@@ -894,6 +917,12 @@ int main(int argc, char **argv) {
             executable_entry = 1;
     }
     if (!executable_entry) fail("entry is not executable");
+#if !defined(GUEST_CPU_NATIVE) && !defined(_WIN32)
+    if (gow_header_matches(image,size)) {
+        int active=guest_cpu_hook((uintptr_t)image+GOW_HEADER+6,3,stream_header);
+        printf("GOW2018: compressed header guard %s\n",active ? "active" : "unavailable");
+    }
+#endif
     printf("Mapped %" PRIu64 " bytes, %" PRIu64 " segments; applied %" PRIu64 " relocations\n", size, ns, nr);
     if (native_libc) {
         for (uint64_t m=0;m<module_count;++m) {

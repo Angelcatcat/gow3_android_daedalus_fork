@@ -685,6 +685,12 @@ static ABI int32_t batch_map2(BatchEntry *entries, int count, int *processed, in
     }
     write_unlock();
     flush_hooks();
+    if (result && done<count) {
+        static unsigned errors;
+        if (__atomic_fetch_add(&errors,1,__ATOMIC_RELAXED)<16)
+            fprintf(stderr,"GOW2018: batch failure %d/%d op=%d address=%p bytes=%" PRIu64 " result=%#x\n",
+                    done,count,entries[done].operation,entries[done].start,entries[done].length,(unsigned)result);
+    }
     if (processed) *processed=done;
     return result;
 }

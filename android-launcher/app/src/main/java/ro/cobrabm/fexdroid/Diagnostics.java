@@ -25,7 +25,7 @@ public final class Diagnostics {
     }
     public static void start(Context context) {
         Context c=context.getApplicationContext();
-        record(c,"GOW 2018 · 0.1.0-r4  Android "+Build.VERSION.SDK_INT+" "+Build.MANUFACTURER+" "+Build.MODEL);
+        record(c,"GOW 2018 · 0.1.0-r5  Android "+Build.VERSION.SDK_INT+" "+Build.MANUFACTURER+" "+Build.MODEL);
         try {
             File old=new File(c.getFilesDir(),"gow3port/logs/android-game.log");
             File saved=new File(directory(c),"first-build.log");

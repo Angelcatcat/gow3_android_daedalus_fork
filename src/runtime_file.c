@@ -294,11 +294,71 @@ static void touch_for_write(void *buffer,uint64_t size) {
         *b=*b;
     }
 }
+/* A GPU tracker may protect a page after touch_for_write but before
+ * read(2). The kernel then returns a short count or EFAULT and cannot
+ * trigger our userspace write handler. Stage regular asset reads and
+ * copy only the bytes actually received through the tracked CPU view. */
+typedef struct {
+    uintptr_t start;
+    int64_t offset;
+    size_t count;
+    char name[80];
+} AssetRead;
+static AssetRead recent[128];
+static unsigned sequence;
+void runtime_stream_report(uintptr_t src) {
+    pthread_mutex_lock(&lock);
+    for (unsigned i=0;i<128 && i<sequence;++i) {
+        AssetRead *a=&recent[(sequence-1-i)%128];
+        int match=src-a->start<a->count;
+        if (i<4 || match)
+            fprintf(stderr,"GOW2018: asset[%u] %s offset=%lld addr=%p bytes=%zu match=%d\n",
+                    i,a->name,(long long)a->offset,(void*)a->start,a->count,match);
+        if (match) break;
+    }
+    pthread_mutex_unlock(&lock);
+}
+static ssize_t asset_read(int fd,int h,void *dst,uint64_t size,int64_t off,int positioned) {
+    uintptr_t addr=(uintptr_t)dst;
+    int stage=fd>=3 && fd<MAX_FILES && size && size<=8*1024*1024 &&
+              addr>=UINT64_C(0x1000000000) && addr<UINT64_C(0xfc00000000);
+    unsigned char *scratch=NULL;
+    if (stage) {
+        pthread_mutex_lock(&lock);
+        const char *path=files[fd].path;
+        stage=(!strncmp(path,"/app0/",6) || !strncmp(path,"/hostapp/",9) || *path!='/');
+        pthread_mutex_unlock(&lock);
+        if (stage) scratch=malloc((size_t)size);
+    }
+    if (!scratch) touch_for_write(dst,size);
+    void *target=scratch ? scratch : dst;
+    ssize_t n;
+    do {
+        n=positioned ? pread(h,target,size,off) : host_read(h,target,size);
+    } while (n<0 && errno==EINTR);
+    int saved=errno;
+    if (scratch && n>0) memcpy(dst,scratch,(size_t)n);
+    free(scratch);
+    if (stage) {
+        pthread_mutex_lock(&lock);
+        AssetRead *a=&recent[sequence++%128];
+        a->start=addr;
+        a->count=n>0 ? (size_t)n : 0;
+        a->offset=positioned ? off : -1;
+        const char *leaf=strrchr(files[fd].path,'/');
+        snprintf(a->name,sizeof(a->name),"%.79s",leaf ? leaf+1 : files[fd].path);
+        if (n<0 || (n>0 && (uint64_t)n<size && sequence<256))
+            fprintf(stderr,"GOW2018: asset %s offset=%lld requested=%llu got=%lld errno=%d\n",
+                    a->name,(long long)a->offset,(unsigned long long)size,(long long)n,n<0 ? saved : 0);
+        pthread_mutex_unlock(&lock);
+    }
+    errno=saved;
+    return n;
+}
 static int64_t do_read(int fd,void *buffer,uint64_t size) {
     int h=host_fd(fd);
     if (h<0) return -EBADF;
-    touch_for_write(buffer,size);
-    ssize_t n=host_read(h,buffer,size);
+    ssize_t n=asset_read(fd,h,buffer,size,0,0);
     if (n<0) { if (audio_trace()) printf("Audio trace: read(fd %d, %llu) failed, errno %d\n",fd,(unsigned long long)size,errno); return -errno; }
     __atomic_add_fetch(&reads,1,__ATOMIC_RELAXED); __atomic_add_fetch(&bytes_read,(uint64_t)n,__ATOMIC_RELAXED);
     return n;
@@ -306,8 +366,7 @@ static int64_t do_read(int fd,void *buffer,uint64_t size) {
 static int64_t do_pread(int fd,void *buffer,uint64_t size,int64_t offset) {
     int h=host_fd(fd);
     if (h<0) return -EBADF;
-    touch_for_write(buffer,size);
-    ssize_t n=pread(h,buffer,size,offset);
+    ssize_t n=asset_read(fd,h,buffer,size,offset,1);
     if (n<0) { if (audio_trace()) printf("Audio trace: pread(fd %d, %llu @%lld) failed, errno %d\n",fd,(unsigned long long)size,(long long)offset,errno); return -errno; }
     __atomic_add_fetch(&reads,1,__ATOMIC_RELAXED); __atomic_add_fetch(&bytes_read,(uint64_t)n,__ATOMIC_RELAXED);
     return n;

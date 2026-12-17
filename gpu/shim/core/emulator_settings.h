@@ -56,6 +56,10 @@ public:
         return value;
     }
     bool IsCopyGpuBuffers() { static const auto value = Flag("GOW3_COPY_GPU_BUFFERS", false); return value; }
+    bool UseGowShaderTables() const {
+        static const bool enabled = Flag("GOW2018_SHADER_TABLES", false);
+        return enabled;
+    }
     bool gow_dma = false;
     bool IsDirectMemoryAccessEnabled() const { return gow_dma; }
     bool IsDumpShaders() { static const auto value = Flag("GOW3_DUMP_SHADERS", false); return value; }

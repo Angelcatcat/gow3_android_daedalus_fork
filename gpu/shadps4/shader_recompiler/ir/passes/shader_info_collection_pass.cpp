@@ -172,9 +172,14 @@ void Visit(Info& info, const IR::Inst& inst) {
 
 void CollectShaderInfoPass(IR::Program& program, const Profile& profile) {
     Info& info = program.info;
+    unsigned fixed = 0, dynamic = 0;
     for (IR::Block* const block : program.post_order_blocks) {
         for (IR::Inst& inst : block->Instructions()) {
             Visit(info, inst);
+            if (inst.GetOpcode() == IR::Opcode::ReadConst) {
+                if (inst.Flags<u32>() == 0) ++dynamic;
+                else ++fixed;
+            }
         }
     }
 
@@ -194,8 +199,9 @@ void CollectShaderInfoPass(IR::Program& program, const Profile& profile) {
             .buffer_type = BufferType::FaultBuffer,
             .is_written = true,
         });
-        std::fprintf(stderr, "GOW2018 GPU: dynamic shader constants hash=%#llx\n",
-                     static_cast<unsigned long long>(info.pgm_hash));
+        std::fprintf(stderr, "GOW2018 GPU: dynamic shader constants hash=%#llx dyn=%u fixed=%u fixedDma=%u\n",
+                     static_cast<unsigned long long>(info.pgm_hash), dynamic, fixed,
+                     EmulatorSettings.UseGowShaderTables() ? fixed : 0u);
     }
 }
 

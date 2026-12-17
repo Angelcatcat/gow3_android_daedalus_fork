@@ -344,6 +344,8 @@ namespace {
 using namespace Shader;
 
 struct PassInfo {
+    u32 phiDepth{}, phiResolved{}, phiBlocked{}, flatBlocked{}, opBlocked{};
+    const char* phiCause{"none"};
     struct PointerListCompare {
         bool operator()(const IR::Value& a, const IR::Value& b) const {
             // Keep order with the following criteria:
@@ -710,6 +712,7 @@ static bool EmitComputeOffsetBitFieldUExtract(Xbyak::CodeGenerator& c, Xbyak::Re
 #endif
 
 static bool IsAllowedOffsetInstruction(const IR::Inst* inst) {
+    if (inst->GetOpcode() == IR::Opcode::Phi) return EmulatorSettings.UseGowShaderTables();
     switch (inst->GetOpcode()) {
     case IR::Opcode::GetUserData:
     case IR::Opcode::ReadConst:
@@ -938,6 +941,33 @@ static bool ComputeOffset(SrtProgram& p, PassInfo& pass_info, const IR::Value& o
     auto inst = off_dw.Inst();
     switch (inst->GetOpcode()) {
     case IR::Opcode::Phi: {
+        if (EmulatorSettings.UseGowShaderTables()) {
+            // SSA nodes on different edges can compute the same value. A direct
+            // self edge retains the last value. Never guess a varying index.
+            auto reject = [&](const char* reason) {
+                if (pass_info.phiBlocked++ == 0) pass_info.phiCause = reason;
+                return false;
+            };
+            if (pass_info.phiDepth >= 12) return reject("cycle-or-depth");
+            size_t first = inst->NumArgs();
+            for (size_t i = 0; i < inst->NumArgs(); ++i) {
+                const auto arg = inst->Arg(i);
+                if (arg.TryInst() == inst) continue;
+                if (first == inst->NumArgs()) {
+                    first = i;
+                } else if (pass_info.gvn_table.GetValueNumber(arg) !=
+                           pass_info.gvn_table.GetValueNumber(inst->Arg(first))) {
+                    return reject("varying");
+                }
+            }
+            if (first == inst->NumArgs()) return reject("no-entry");
+            ++pass_info.phiDepth;
+            const bool ok = EmitOperand(p, pass_info, inst->Arg(first));
+            --pass_info.phiDepth;
+            if (!ok) return reject("dependency");
+            ++pass_info.phiResolved;
+            return true;
+        }
         // Uniform incoming offsets are independent of the execution path (#5673).
         if (!inst->NumArgs()) return false;
         const auto first = inst->Arg(0);
@@ -961,6 +991,7 @@ static bool ComputeOffset(SrtProgram& p, PassInfo& pass_info, const IR::Value& o
             p.insert(p.end(), {OpFlat, offset});
             return true;
         }
+        ++pass_info.flatBlocked;
         return false;
     case IR::Opcode::IAdd32: return EmitComputeOffsetOp(p, pass_info, inst, OpAdd, 2);
     case IR::Opcode::ISub32: return EmitComputeOffsetOp(p, pass_info, inst, OpSub, 2);
@@ -980,6 +1011,7 @@ static bool ComputeOffset(SrtProgram& p, PassInfo& pass_info, const IR::Value& o
     case IR::Opcode::BitFieldUExtract:
         return EmitComputeOffsetOp(p, pass_info, inst, OpBitFieldUExtract, 3);
     default:
+        ++pass_info.opBlocked;
         LOG_ERROR(Render_Recompiler, "Unexpected instruction for offset computation, {}",
                   magic_enum::enum_name(inst->GetOpcode()));
         return false;
@@ -1050,6 +1082,8 @@ static void GenerateSrtProgram(Info& info, PassInfo& pass_info) {
     for (;;) {
         const auto before = pass_info.dst_off_dw;
         progress.missed = 0;
+        pass_info.phiBlocked = pass_info.flatBlocked = pass_info.opBlocked = 0;
+        pass_info.phiCause = "none";
         for (const auto& [sgpr_base, root] : pass_info.srt_roots) {
             VisitPointer(IR::Value(static_cast<u32>(sgpr_base)), root, pass_info, program, progress);
         }
@@ -1057,9 +1091,10 @@ static void GenerateSrtProgram(Info& info, PassInfo& pass_info) {
         ++retries;
     }
     if (progress.indexed || progress.missed) {
-        std::fprintf(stderr, "GOW2018 SRT: hash=%#llx indexed=%u unresolved=%u retries=%u\n",
+        std::fprintf(stderr, "GOW2018 SRT: hash=%#llx indexed=%u unresolved=%u retries=%u phiResolved=%u phiBlocked=%u cause=%s flatBlocked=%u unsupported=%u\n",
                      static_cast<unsigned long long>(info.pgm_hash), progress.indexed,
-                     progress.missed, retries);
+                     progress.missed, retries, pass_info.phiResolved, pass_info.phiBlocked,
+                     pass_info.phiCause, pass_info.flatBlocked, pass_info.opBlocked);
     }
     program.push_back(OpEnd);
     const size_t size = program.size() * sizeof(u32);

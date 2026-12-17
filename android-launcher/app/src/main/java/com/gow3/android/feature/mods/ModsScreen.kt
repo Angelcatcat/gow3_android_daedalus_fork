@@ -46,6 +46,11 @@ internal fun ModsScreen() {
         Toggle(tr("Correção de iluminação (DMA)", "Lighting fix (DMA)"), ini["gow2018_dma"] != "0") {
             save(mapOf("gow2018_dma" to if(it) "1" else "0"))
         }
+        Toggle(tr("Correção de tabelas de shaders", "Shader table fix"), ini["gow2018_shader_tables"] != "0") {
+            save(mapOf("gow2018_shader_tables" to if(it) "1" else "0"))
+        }
+        Text(tr("Desative para usar a leitura da R12. Reinicie o jogo após alterar.",
+            "Disable for R12 reads. Restart the game after changing."), color=colors.textMuted)
         Text(tr("Perfis do Bachata","Bachata presets"),color=colors.gold,fontWeight=FontWeight.Bold)
         for ((label,mode,reduced) in listOf(
             Triple(tr("720p · Gráficos baixos","720p · Low graphics"),"720p",true),

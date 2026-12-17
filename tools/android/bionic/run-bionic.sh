@@ -39,7 +39,9 @@ export GOW3_ANDROID_INPUT=1 GOW3_PAD_FILE="$base/android-pad.state" GOW3_PAD_QUI
 export GOW3_IME_FILE="$base/ime.request" GOW3_AUDIO_FIFO="$base/audio.fifo"
 export GOW3_PRESENT_SOCKET="$base/present.sock"
 export GOW3_READBACK_LINEAR=1 GOW3_READBACKS=1
-echo "GOW2018 profile: base=r10 readbacks=$GOW3_READBACKS TU_DEBUG=${TU_DEBUG:-unset} orderedSplit=0"
+export GOW2018_SHADER_TABLES=1
+if [ "$(setting gow2018_shader_tables)" = 0 ]; then export GOW2018_SHADER_TABLES=0; fi
+echo "GOW2018 profile: shaderTables=$GOW2018_SHADER_TABLES readbacks=$GOW3_READBACKS TU_DEBUG=${TU_DEBUG:-unset} orderedSplit=0"
 export GOW3_DIRECT_MEMORY_ACCESS="$(setting gow2018_dma)"
 export GOW3_DIRECT_MEMORY_ACCESS="${GOW3_DIRECT_MEMORY_ACCESS:-1}"
 export GOW3_COPY_GPU_BUFFERS=1

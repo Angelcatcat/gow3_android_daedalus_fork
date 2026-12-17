@@ -410,8 +410,9 @@ void runtime_memory_reserve(void) {
     // R22: both faults were below +0x2700000000. Stay clear of the
     // independent fixed 64 KiB page at 0x4f80000000 when possible.
     const uintptr_t ranges[][2]={{0x2400000000ULL,0x4400000000ULL},
+                                 {0x2600000000ULL,0x4300000000ULL},
                                  {0x2600000000ULL,0x4200000000ULL}};
-    for (unsigned w=0;w<2;w++) {
+    for (unsigned w=0;w<sizeof(ranges)/sizeof(ranges[0]);w++) {
         const uintptr_t lo=ranges[w][0], hi=ranges[w][1];
         for (uintptr_t base=0x2c00000000ULL;base+hi<=0x8000000000ULL;base+=0x40000000ULL) {
             void *want=(void*)(base+lo);
@@ -434,6 +435,7 @@ static uintptr_t reserve_prt(uint64_t size, uint64_t alignment) {
         // +0x3818800000 and the high streaming pages before legacy fallbacks.
         {early_lo,early_hi},
         {0x2400000000ULL,0x4400000000ULL},
+        {0x2600000000ULL,0x4300000000ULL},
         {0x2600000000ULL,0x4200000000ULL},
         {0x2700000000ULL,0x4400000000ULL},
         // R20 streamed from +0x3104800000 through the previous high

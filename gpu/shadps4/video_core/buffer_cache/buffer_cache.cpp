@@ -111,9 +111,9 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
 
 BufferCache::~BufferCache() = default;
 
-void BufferCache::InvalidateMemory(VAddr device_addr, u64 size, bool assume_locks) {
-    memory_tracker->InvalidateRegion(device_addr, size, [this, device_addr, size, assume_locks] {
-        ReadMemory(device_addr, size, true, assume_locks);
+void BufferCache::InvalidateMemory(VAddr device_addr, u64 size, bool assume_locks, bool write_fault) {
+    memory_tracker->InvalidateRegion(device_addr, size, [this, device_addr, size, assume_locks, write_fault] {
+        ReadMemory(device_addr, size, true, assume_locks, write_fault);
     });
 }
 
@@ -153,8 +153,29 @@ void BufferCache::ExtendWriteFault(VAddr device_addr) {
     memory_tracker->ExtendWriteFault(Common::AlignDown(device_addr, window), window);
 }
 
-void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool assume_locks) {
-    const auto flush_request = [this, device_addr, size, is_write] {
+void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool assume_locks, bool write_fault) {
+    const auto flush_request = [this, device_addr, size, is_write, write_fault] {
+        // Another queued fault may already have downloaded this page.
+        // Recheck on the serialized GPU command path before touching the arena.
+        if (is_write && !memory_tracker->IsRegionGpuModified(device_addr, size)) {
+            GowGraphicsLog::staleWrites.fetch_add(1, std::memory_order_relaxed);
+            memory_tracker->MarkRegionAsCpuModified(device_addr, size);
+            return;
+        }
+        static const bool fast_writes = EmulatorSettingsImpl::Flag("GOW2018_FAST_WRITES", false);
+        const VAddr page = Common::AlignDown(device_addr, TRACKER_BYTES_PER_PAGE);
+        // Opt-in discard for single-page write faults only. A partial CPU
+        // overwrite can lose GPU bytes on that page. Explicit reads, unmaps,
+        // precise tracking and cross-page faults keep the synchronous path.
+        if (write_fault && is_write && fast_writes &&
+            EmulatorSettings.GetReadbacksMode() == GpuReadbacksMode::Relaxed &&
+            size <= TRACKER_BYTES_PER_PAGE - (device_addr - page)) {
+            gpu_modified_ranges.Subtract(page, TRACKER_BYTES_PER_PAGE);
+            memory_tracker->UnmarkRegionAsGpuModified(page, TRACKER_BYTES_PER_PAGE);
+            memory_tracker->MarkRegionAsCpuModified(device_addr, size);
+            GowGraphicsLog::fastWrites.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
         const u32 first_block = device_addr >> block_shift;
         const u32 last_block = (device_addr + size - 1) >> block_shift;
         const auto* arena = GetArena(first_block, last_block);
@@ -175,22 +196,25 @@ void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool as
             return value && *value=='1';
         }();
         if (batch && size<=WindowSize && memory_tracker->IsRegionGpuModified(device_addr,size)) {
-            constexpr u64 Cluster=4_MB;
-            const VAddr base=Common::AlignDown(device_addr,Cluster);
-            const VAddr lower=std::max<VAddr>(base,arena->cpu_addr);
-            const VAddr upper=std::min<VAddr>(base+Cluster,arena_end);
-            // Avoid speculative bulk downloads and very fragmented submissions.
-            u64 extra=0;
-            unsigned pieces=0;
-            auto count=[&](VAddr a,VAddr b) {
-                if (b>a) { extra+=b-a; ++pieces; }
-            };
-            if (lower<first) gpu_modified_ranges.ForEachInRange(lower,first-lower,count);
-            if (last<upper) gpu_modified_ranges.ForEachInRange(last,upper-last,count);
-            if (extra && extra<=256_KB && pieces<=64) {
-                first=std::min(first,lower);
-                last=std::max(last,upper);
-                GowGraphicsLog::batches.fetch_add(1,std::memory_order_relaxed);
+            // Take the widest affordable cluster. Fall back to a smaller
+            // one if the larger cluster contains an unrelated dense buffer.
+            for (u64 cluster : {8_MB, 4_MB, 2_MB, 1_MB}) {
+                const VAddr base = Common::AlignDown(device_addr, cluster);
+                const VAddr lower = std::max<VAddr>(base, arena->cpu_addr);
+                const VAddr upper = std::min<VAddr>(base + cluster, arena_end);
+                u64 extra = 0;
+                unsigned pieces = 0;
+                auto count = [&](VAddr a, VAddr b) {
+                    if (b > a) { extra += b - a; ++pieces; }
+                };
+                if (lower < first) gpu_modified_ranges.ForEachInRange(lower, first-lower, count);
+                if (last < upper) gpu_modified_ranges.ForEachInRange(last, upper-last, count);
+                if (!extra) break;
+                if (extra > 512_KB || pieces > 128) continue;
+                first = std::min(first, lower);
+                last = std::max(last, upper);
+                GowGraphicsLog::batches.fetch_add(1, std::memory_order_relaxed);
+                break;
             }
         }
         (is_write ? GowGraphicsLog::writeRequests : GowGraphicsLog::readRequests)

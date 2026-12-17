@@ -54,6 +54,11 @@ internal fun ModsScreen() {
         }
         Text(tr("Os filtros podem ocultar partículas. Reinicie o jogo após alterar.",
             "Filters may hide particles. Restart the game after changes."), color=colors.textMuted)
+        Toggle(tr("Escrita rápida de buffers (experimental)", "Fast buffer writes (experimental)"), ini["gow2018_fast_writes"] == "1") {
+            save(mapOf("gow2018_fast_writes" to if(it) "1" else "0"))
+        }
+        Text(tr("Pode reduzir esperas da GPU. Se houver distorções ou travamentos, desligue. Reinicie o jogo após alterar.",
+            "May reduce GPU waits. Disable if graphics break or the game crashes. Restart after changing."), color=colors.textMuted)
         Toggle(tr("Leitura assíncrona de imagens", "Asynchronous image readback"), ini["gow2018_defer"] != "0") {
             save(mapOf("gow2018_defer" to if(it) "1" else "0"))
         }

@@ -3,7 +3,6 @@
 
 #include "video_core/gow_graphics_log.h"
 #include <bit>
-#include <vk_mem_alloc.h>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -33,6 +32,7 @@
 #include "video_core/renderer_vulkan/vk_shader_hle.h"
 #include "video_core/texture_cache/image_view.h"
 #include "video_core/texture_cache/texture_cache.h"
+#include <vk_mem_alloc.h>
 
 namespace Vulkan {
 // Opt-in capture on the GPU command stream. Keep only a grid of original

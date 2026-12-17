@@ -80,6 +80,8 @@ void SymbolsResolver::AddSymbol(const char* nid, const char* library, const char
 static std::mutex fiber_mutex;
 static std::multimap<uintptr_t, uintptr_t> fiber_ranges;
 static std::atomic_bool has_fibers{};
+// Upper bound under fiber_mutex. Removing a range may leave it conservative.
+static uintptr_t max_fiber_span{};
 void Gow3KeepWritable(const void* address, uint64_t size, bool keep) {
     const auto start = reinterpret_cast<uintptr_t>(address) & ~uintptr_t(4095);
     const auto end = (reinterpret_cast<uintptr_t>(address)+size+4095) & ~uintptr_t(4095);
@@ -87,6 +89,7 @@ void Gow3KeepWritable(const void* address, uint64_t size, bool keep) {
     std::lock_guard lock(fiber_mutex);
     if (keep) {
         fiber_ranges.emplace(start,end);
+        max_fiber_span = std::max(max_fiber_span, end - start);
         runtime_memory_gpu_protect(start,end-start,1,1);
     } else {
         auto [first,last] = fiber_ranges.equal_range(start);
@@ -95,6 +98,7 @@ void Gow3KeepWritable(const void* address, uint64_t size, bool keep) {
             break;
         }
     }
+    if (fiber_ranges.empty()) max_fiber_span = 0;
     has_fibers.store(!fiber_ranges.empty());
 }
 namespace Core {
@@ -174,7 +178,10 @@ void AddressSpace::Protect(VAddr virtual_addr, u64 size, MemoryPermission perms)
         if (has_fibers.load()) {
             std::lock_guard lock(fiber_mutex);
             uintptr_t cursor = virtual_addr, limit = virtual_addr + size;
-            for (auto [a,b] : fiber_ranges) {
+            const auto first = cursor > max_fiber_span ?
+                fiber_ranges.upper_bound(cursor - max_fiber_span) : fiber_ranges.begin();
+            for (auto it = first; it != fiber_ranges.end(); ++it) {
+                const auto [a,b] = *it;
                 if (a >= limit) break;
                 if (b <= cursor) continue;
                 if (a > cursor) runtime_memory_gpu_protect(cursor,a-cursor,True(perms & MemoryPermission::Read),0);

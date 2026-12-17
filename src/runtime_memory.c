@@ -440,6 +440,9 @@ static uintptr_t reserve_prt(uint64_t size, uint64_t alignment) {
         {0x2700000000ULL,0x4400000000ULL},
         // R20 streamed from +0x3104800000 through the previous high
         // offsets. Slide in 256 MiB steps to fit between host mappings.
+        // Include the tiles just below +0x3000000000 in the R23 trace.
+        {0x2ff0000000ULL,0x4300000000ULL},
+        {0x2ff0000000ULL,0x4210000000ULL},
         {0x3000000000ULL,0x4300000000ULL},
         {0x3100000000ULL,0x4200000000ULL},
         {0x3200000000ULL,0x4300000000ULL},
@@ -1081,7 +1084,27 @@ void runtime_memory_gpu_protect(uintptr_t address, uint64_t size, int read, int 
         uintptr_t b=vmas[i].end<address+size ? vmas[i].end : address+size;
         int guest=host_prot(vmas[i].prot);
         int want=(read ? PROT_READ : 0)|(write ? PROT_WRITE|PROT_READ : 0)|(guest & PROT_EXEC);
-        host_protect(a,b-a,guest & want);
+        const int effective=guest & want;
+#if defined(__linux__)
+        // mprotect can span adjacent mappings with identical effective
+        // permissions. Never bridge a reservation, a hole or a guest boundary
+        // with different permissions. Retry separately if a combined call fails.
+        size_t last=i;
+        uintptr_t end=b;
+        while (end<address+size && last+1<vma_count) {
+            const Vma *next=&vmas[last+1];
+            if (next->start!=end || next->kind==KIND_RESERVED) break;
+            const int prot=host_prot(next->prot);
+            if ((prot & ((want & ~PROT_EXEC) | (prot & PROT_EXEC)))!=effective) break;
+            ++last;
+            end=next->end<address+size ? next->end : address+size;
+        }
+        if (last!=i && !host_protect(a,end-a,effective)) {
+            i=last;
+            continue;
+        }
+#endif
+        host_protect(a,b-a,effective);
     }
     read_unlock();
 }

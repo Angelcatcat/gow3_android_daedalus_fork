@@ -54,6 +54,9 @@ internal fun ModsScreen() {
         }
         Text(tr("Os filtros podem ocultar partículas. Reinicie o jogo após alterar.",
             "Filters may hide particles. Restart the game after changes."), color=colors.textMuted)
+        Toggle(tr("Cópia direta de constantes pequenas", "Direct copy of small constants"), ini["gow2018_inline_constants"] != "0") {
+            save(mapOf("gow2018_inline_constants" to if(it) "1" else "0"))
+        }
         Toggle(tr("Escrita rápida de buffers (experimental)", "Fast buffer writes (experimental)"), ini["gow2018_fast_writes"] == "1") {
             save(mapOf("gow2018_fast_writes" to if(it) "1" else "0"))
         }

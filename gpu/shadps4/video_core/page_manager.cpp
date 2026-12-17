@@ -3,6 +3,7 @@
 
 #include <boost/container/small_vector.hpp>
 #include "gow3_toggles.h"
+#include "video_core/gow_graphics_log.h"
 #include "common/assert.h"
 #include "common/spin_lock.h"
 #include "common/debug.h"
@@ -116,9 +117,12 @@ struct PageManager::Impl {
         const u64 aligned_addr = page << PM_PAGE_BITS;
         const u64 aligned_end = page_end << PM_PAGE_BITS;
         if (!rasterizer->IsMapped(aligned_addr, aligned_end - aligned_addr)) {
-            LOG_WARNING(Render,
-                        "Tracking memory region {:#x} - {:#x} which is not fully GPU mapped.",
-                        aligned_addr, aligned_end);
+            const auto hit = GowGraphicsLog::partialMaps.fetch_add(1, std::memory_order_relaxed);
+            if (hit < 3) {
+                LOG_WARNING(Render,
+                            "Tracking memory region {:#x} - {:#x} which is not fully GPU mapped.",
+                            aligned_addr, aligned_end);
+            }
         }
 
         for (; page != page_end; ++page) {

@@ -134,6 +134,16 @@ void BufferCache::RunGuestCopy(const Gow3Copy::Item& item) {
 // Small guest copies run on the recording thread (it spins for work: no wakeup, and it is
 // idle most of the time); PoolSmallCopies (toggle 524288) batches them for the copy threads.
 void BufferCache::SmallGuestCopy(const Gow3Copy::Item& item) {
+    // Tiny read-only stream constants have their own reserved slice. Copy
+    // immediately to avoid queuing a recorder callback and waiting at a fence.
+    // Keep staging uploads and larger copies on the original path.
+    static const bool direct = EmulatorSettingsImpl::Flag("GOW2018_INLINE_CONSTANTS", false);
+    if (direct && item.size <= 256 &&
+        item.extra == reinterpret_cast<u64>(static_cast<Buffer*>(&stream_buffer))) {
+        item.run(item);
+        GowGraphicsLog::inlineCopies.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
     if (scheduler.IsRecordingDeferred() && !Gow3Toggle::Disabled(Gow3Toggle::PoolSmallCopies)) {
         scheduler.RecordHostCopy([item] { item.run(item); });
         return;

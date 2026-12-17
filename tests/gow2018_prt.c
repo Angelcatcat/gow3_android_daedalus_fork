@@ -67,7 +67,7 @@ int main(void) {
     assert(*(unsigned char*)e.start==42);
     phys+=e.length;
     assert(runtime_memory_clamp((uintptr_t)fixed,131072)==65536);
-    const uintptr_t samples[]={0x26aa000000ULL,0x26fe000000ULL,0x2ff3840000ULL,0x3104800000ULL,0x34d6800000ULL,0x41dd000000ULL};
+    const uintptr_t samples[]={0x26aa000000ULL,0x26fe000000ULL,0x2ff3840000ULL,0x2ffe000000ULL,0x2fff840000ULL,0x420e800000ULL,0x3104800000ULL,0x34d6800000ULL,0x41dd000000ULL};
     for (size_t i=0;i<sizeof(samples)/sizeof(*samples);++i) {
         void *page=(char*)base+samples[i];
         size_t idx=vma_index((uintptr_t)page);

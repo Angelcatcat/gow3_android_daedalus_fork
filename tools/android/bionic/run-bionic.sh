@@ -45,7 +45,10 @@ echo 'GOW2018 stability: serial pipeline warmup before gameplay'
 export GOW2018_FILTER_ALPHA=1 GOW2018_FILTER_ADD=1
 if [ "$(setting gow2018_filter_alpha)" = 0 ]; then export GOW2018_FILTER_ALPHA=0; fi
 if [ "$(setting gow2018_filter_add)" = 0 ]; then export GOW2018_FILTER_ADD=0; fi
-echo "GOW2018 effects: filterAlpha=$GOW2018_FILTER_ALPHA filterAdd=$GOW2018_FILTER_ADD"
+export GOW2018_FILTER_GEOMETRY=1 GOW3_DEFERRED_READBACK=1 GOW2018_WAIT_SITES=1
+if [ "$(setting gow2018_filter_geometry)" = 0 ]; then export GOW2018_FILTER_GEOMETRY=0; fi
+if [ "$(setting gow2018_defer)" = 0 ]; then export GOW3_DEFERRED_READBACK=0; fi
+echo "GOW2018 effects: filterAlpha=$GOW2018_FILTER_ALPHA filterAdd=$GOW2018_FILTER_ADD geometry=$GOW2018_FILTER_GEOMETRY deferred=$GOW3_DEFERRED_READBACK"
 if [ "$(setting gow2018_shader_tables)" = 0 ]; then export GOW2018_SHADER_TABLES=0; fi
 case "$turnip" in
  gen8|adreno7xx) use_tu=1 ;;

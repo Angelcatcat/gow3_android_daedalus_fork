@@ -44,7 +44,7 @@ struct Probe17 {
     u64 start{}, polled{}, lastTarget{}, lastShader{};
     u32 input{}, event{}, count{}, compute{}, geometry{}, display{};
     u64 probeShader{};
-    unsigned alphaHalf{}, alphaFull{}, additive{};
+    unsigned alphaHalf{}, alphaFull{}, additive{}, opaqueFx{};
     bool done{};
     void Poll(Scheduler& scheduler) {
         if (done) return;
@@ -232,6 +232,16 @@ void Rasterizer::ProbePass(const Pipeline* pipeline, bool indirect, bool before)
         std::find(bound_images.begin(),bound_images.end(),cb_descs[0].first)==bound_images.end()) return;
     auto& im=texture_cache.GetImage(cb_descs[0].first);
     const auto address=im.info.guest_address;
+    // Capture normals before the first suspect draw and after draws 1, 5
+    // and 10. Keep space for the final display samples.
+    if (indirect && !blend && p.count<46 &&
+        pipeline->GetStage(Shader::SwStage::Vertex).pgm_hash==0xe8a67d22ULL &&
+        cb_descs[1].first && std::find(bound_images.begin(),bound_images.end(),cb_descs[1].first)!=bound_images.end()) {
+        const unsigned n=before ? p.opaqueFx : ++p.opaqueFx;
+        if (before ? n==0 : n==1 || n==5 || n==10)
+            p.Grid(instance,scheduler,texture_cache.GetImage(cb_descs[1].first),
+                   before?"geometry-before":"geometry-after");
+    }
     if (indirect && !before && blend && p.count<46) {
         const u64 vs=pipeline->GetStage(Shader::SwStage::Vertex).pgm_hash;
         if (vs==0x9b0fd24cULL || vs==0x236866f4ULL) {
@@ -1495,6 +1505,53 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
                                                       scene_targets->GuestSize().width,
                                                       scene_targets->GuestSize().height));
     }
+    const auto& blend0=Regs().blend_control[0];
+    const auto& vs=pipeline->GetStage(Shader::SwStage::Vertex);
+    const auto group=EffectGroup(vs.pgm_hash, bool(blend0.enable),
+        bool(Regs().depth_control.depth_enable),u32(blend0.color_src_factor),
+        u32(blend0.color_dst_factor),u32(blend0.color_func));
+    static const bool filterAlpha=EmulatorSettingsImpl::Flag("GOW2018_FILTER_ALPHA",false);
+    static const bool filterAdd=EmulatorSettingsImpl::Flag("GOW2018_FILTER_ADD",false);
+    static const bool filterGeometry=EmulatorSettingsImpl::Flag("GOW2018_FILTER_GEOMETRY",false);
+    bool badGeometry=false;
+    // R21 events 464..473. Avoid rendering this effect with a null vertex
+    // texture. Leave devices supporting the full array on their normal path.
+    if (vs.pgm_hash==0xe8a67d22ULL && !blend0.enable && Regs().depth_control.depth_enable &&
+        std::popcount(pipeline->GetGraphicsKey().mrt_mask)>=4 && !vs.images.empty()) {
+        GowGraphicsLog::geometryCandidates.fetch_add(1,std::memory_order_relaxed);
+        const auto* prepared=FindPreparedStage(vs);
+        const auto tex=prepared ? prepared->image_sharps[0] : vs.images[0].GetSharp(vs);
+        badGeometry=tex && tex.width==255 && tex.height==0 && tex.NumLevels()==1 &&
+                    tex.NumLayers()==4096 && tex.NumLayers()>instance.MaxImageArrayLayers();
+    }
+    const bool filtered=(group==1 && filterAlpha) || (group==2 && filterAdd) ||
+                        (filterGeometry && badGeometry);
+    if (filtered) {
+        auto& skipped=badGeometry ? GowGraphicsLog::skipGeometry :
+                      group==1 ? GowGraphicsLog::skipAlpha : GowGraphicsLog::skipAdd;
+        skipped.fetch_add(1,std::memory_order_relaxed);
+        // Preserve attachment clears, transitions, query accounting and packet
+        // order. No indirect arguments, texture tables or vertex uploads are
+        // consumed by an empty draw. Keep the full diagnostic path on capture.
+        if (!probe17.trace && !FrameCapture::Active()) {
+            const auto state=BeginRendering(pipeline);
+            if (needs_barrier) runtime.FlushBarriers();
+            const auto query=predication.PrepareDrawQuery();
+            const auto predicate=predication.CapturePredicate();
+            scheduler.BeginRendering(state);
+            if (query || pred.predicated) {
+                scheduler.Record([=,this](vk::CommandBuffer cmd) {
+                    predication.BeginDraw(cmd,query,pred.predicated,predicate);
+                    predication.EndDraw(cmd,query,pred.predicated,predicate);
+                });
+            }
+            GowGraphicsLog::fastSkips.fetch_add(1,std::memory_order_relaxed);
+            DebugState.IncDrawCall();
+            ResetBindings(false);
+            scheduler.KickRecording();
+            return;
+        }
+    }
     if (!BindResources(pipeline)) {
         return;
     }
@@ -1531,7 +1588,12 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
         draw_jitter = upscaler->Jitter();
     }
     UpdateDynamicState(pipeline, is_indexed);
-    if (probe17.trace) ProbePass(pipeline, true, true);
+    if (probe17.trace) {
+        ProbePass(pipeline, true, true);
+        if (group || vs.pgm_hash==0xe8a67d22ULL)
+            std::fprintf(probe17.trace,"  effect group=%u filtered=%d badGeometry=%d\n",
+                         badGeometry ? 3u : group,int(filtered),int(badGeometry));
+    }
     MarkPass(pipeline, state);
     const auto zpass_query = predication.PrepareDrawQuery();
     const auto predicate_state = predication.CapturePredicate();
@@ -1545,21 +1607,6 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
     const u64 args_offset = base;
     const vk::Buffer counts = count_address != 0 ? count_buffer->Handle() : vk::Buffer{};
     const u64 counts_offset = count_address != 0 ? count_offset : 0;
-    const auto& blend0=Regs().blend_control[0];
-    const auto group=EffectGroup(pipeline->GetStage(Shader::SwStage::Vertex).pgm_hash,
-        bool(blend0.enable),bool(Regs().depth_control.depth_enable),u32(blend0.color_src_factor),
-        u32(blend0.color_dst_factor),u32(blend0.color_func));
-    static const bool filterAlpha=EmulatorSettingsImpl::Flag("GOW2018_FILTER_ALPHA",false);
-    static const bool filterAdd=EmulatorSettingsImpl::Flag("GOW2018_FILTER_ADD",false);
-    const bool filtered=(group==1 && filterAlpha) || (group==2 && filterAdd);
-    if (group) {
-        if (filtered) {
-            auto& skipped=group==1 ? GowGraphicsLog::skipAlpha : GowGraphicsLog::skipAdd;
-            skipped.fetch_add(1,std::memory_order_relaxed);
-        }
-        if (probe17.trace)
-            std::fprintf(probe17.trace,"  effect group=%u filtered=%d\n",group,int(filtered));
-    }
     scheduler.Record([=, this](vk::CommandBuffer cmdbuf) {
         predication.BeginDraw(cmdbuf, zpass_query, pred.predicated, predicate_state);
         for (const vk::Pipeline bound : {handle, square}) {

@@ -13,7 +13,7 @@ inline constexpr const char* stages[] = {"fragment", "tess-control", "tess-eval"
 inline std::atomic<unsigned> totals[Count]{}, examples[Count]{}, packets{}, window{};
 inline std::atomic<std::uint64_t> recorded[Count][256]{};
 inline std::atomic<unsigned> srtRuns{}, srtFault{}, srtNull{}, dmaScans{}, dmaOverflow{};
-inline std::atomic<unsigned> skipAlpha{}, skipAdd{};
+inline std::atomic<unsigned> skipAlpha{}, skipAdd{}, skipGeometry{}, fastSkips{}, geometryCandidates{};
 inline std::atomic<unsigned> emptyTables{}, missingSharp{};
 inline std::atomic<std::uint64_t> tableKeys[512]{};
 
@@ -72,10 +72,11 @@ inline void Report() {
     const auto n = window.fetch_add(1, memory_order_relaxed);
     unsigned values[Count]{};
     for (unsigned i = 0; i < Count; ++i) values[i] = totals[i].exchange(0, memory_order_relaxed);
-    fprintf(stderr, "GOW2018 window: id=%u emptyBuf=%u shortened=%u emptyTex=%u invalidTex=%u dmaPages=%u tableBinds=%u emptyTables=%u missingSharp=%u queueReg=%u srtRuns=%u srtFault=%u srtNull=%u dmaScans=%u dmaOverflow=%u skipAlpha=%u skipAdd=%u\n",
+    fprintf(stderr, "GOW2018 window: id=%u emptyBuf=%u shortened=%u emptyTex=%u invalidTex=%u dmaPages=%u tableBinds=%u emptyTables=%u missingSharp=%u queueReg=%u srtRuns=%u srtFault=%u srtNull=%u dmaScans=%u dmaOverflow=%u skipAlpha=%u skipAdd=%u skipGeometry=%u fastSkips=%u geometryCandidates=%u\n",
             n, values[0], values[1], values[2], values[3], values[4], values[5],
             emptyTables.exchange(0), missingSharp.exchange(0), packets.exchange(0, memory_order_relaxed),
             srtRuns.exchange(0), srtFault.exchange(0), srtNull.exchange(0),
-            dmaScans.exchange(0), dmaOverflow.exchange(0), skipAlpha.exchange(0), skipAdd.exchange(0));
+            dmaScans.exchange(0), dmaOverflow.exchange(0), skipAlpha.exchange(0), skipAdd.exchange(0),
+            skipGeometry.exchange(0), fastSkips.exchange(0), geometryCandidates.exchange(0));
 }
 } // namespace GowGraphicsLog

@@ -49,8 +49,14 @@ internal fun ModsScreen() {
         Toggle(tr("Filtrar efeitos aditivos", "Filter additive effects"), ini["gow2018_filter_add"] != "0") {
             save(mapOf("gow2018_filter_add" to if(it) "1" else "0"))
         }
-        Text(tr("Pode ocultar partículas. Desative os dois filtros e reinicie para comparar com a R18.",
-            "May hide particles. Disable both filters and restart to compare with R18."), color=colors.textMuted)
+        Toggle(tr("Filtrar faixas na cena", "Filter scene streaks"), ini["gow2018_filter_geometry"] != "0") {
+            save(mapOf("gow2018_filter_geometry" to if(it) "1" else "0"))
+        }
+        Text(tr("Os filtros podem ocultar partículas. Reinicie o jogo após alterar.",
+            "Filters may hide particles. Restart the game after changes."), color=colors.textMuted)
+        Toggle(tr("Leitura assíncrona de imagens", "Asynchronous image readback"), ini["gow2018_defer"] != "0") {
+            save(mapOf("gow2018_defer" to if(it) "1" else "0"))
+        }
         Toggle(tr("Turnip · Desativar LRZ", "Turnip · Disable LRZ"), ini["gow2018_depth_fix"] != "0") {
             save(mapOf("gow2018_depth_fix" to if(it) "1" else "0"))
         }

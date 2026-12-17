@@ -333,7 +333,7 @@ void Scheduler::Flush() {
 void Scheduler::Finish(std::source_location caller) {
     // When finishing, we need to wait for the submission to have executed on the device.
     const u64 presubmit_tick = CurrentTick();
-    const bool diagnose = WaitDiagnostics::Enabled();
+    const bool diagnose = WaitDiagnostics::TrackWaits();
     const auto start = diagnose ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     SubmitInfo info{};
     SubmitExecution(info);
@@ -350,7 +350,7 @@ void Scheduler::WaitSubmitted(std::source_location caller) {
 }
 
 void Scheduler::Wait(u64 tick, std::source_location caller, u64 submit_ns) {
-    const bool diagnose = WaitDiagnostics::Enabled();
+    const bool diagnose = WaitDiagnostics::TrackWaits();
     auto start = diagnose ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     if (tick >= work_semaphore.CurrentTick()) {
         // Make sure we are not waiting for the current tick without signalling

@@ -46,12 +46,19 @@ public:
         }();
         return enabled;
     }
+    static bool TrackWaits() {
+        static const bool sites = [] {
+            const char* value = std::getenv("GOW2018_WAIT_SITES");
+            return value && value[0]=='1';
+        }();
+        return sites || Enabled();
+    }
     static WaitDiagnostics& Get() {
         static WaitDiagnostics stats;
         return stats;
     }
     static void Report() {
-        if (!Enabled()) return;
+        if (!TrackWaits()) return;
         auto rows = Get().Take();
         std::sort(rows.begin(), rows.end(), [](const Entry& a, const Entry& b) {
             return a.submit_ns + a.wait_ns > b.submit_ns + b.wait_ns;

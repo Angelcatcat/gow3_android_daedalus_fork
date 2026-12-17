@@ -257,7 +257,7 @@ static int pool(void) {
     backing_base=view;
     return 0;
 }
-void runtime_memory_reserve(void) {}
+/* Android reserves the streaming window before the JIT and Vulkan start. */
 static int host_map(uintptr_t address, uint64_t size, int prot, int reserved, uint64_t phys) {
     void *mapped = !reserved
         ? mmap((void *)address,size,prot,MAP_SHARED|MAP_FIXED,pool_fd,(off_t)phys)
@@ -404,11 +404,37 @@ static void drop_range(uintptr_t start, uintptr_t end) {
  * guest-only and still require NOREPLACE, even after a base change. */
 #define GOW_GUARD (UINT64_MAX-1)
 static uintptr_t guard_start, guard_end;
+static uintptr_t early_base, early_lo, early_hi;
+void runtime_memory_reserve(void) {
+    if (early_base || guard_start) return;
+    // R22: both faults were below +0x2700000000. Stay clear of the
+    // independent fixed 64 KiB page at 0x4f80000000 when possible.
+    const uintptr_t ranges[][2]={{0x2400000000ULL,0x4400000000ULL},
+                                 {0x2600000000ULL,0x4200000000ULL}};
+    for (unsigned w=0;w<2;w++) {
+        const uintptr_t lo=ranges[w][0], hi=ranges[w][1];
+        for (uintptr_t base=0x2c00000000ULL;base+hi<=0x8000000000ULL;base+=0x40000000ULL) {
+            void *want=(void*)(base+lo);
+            void *got=mmap(want,hi-lo,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS|
+                           MAP_NORESERVE|MAP_FIXED_NOREPLACE,-1,0);
+            if (got==want) {
+                early_base=base; early_lo=lo; early_hi=hi;
+                printf("GOW2018: PRT guard early base=%p start=%p end=%p\n",
+                       (void*)base,want,(void*)(base+hi));
+                return;
+            }
+            if (got!=MAP_FAILED) munmap(got,hi-lo);
+        }
+    }
+}
 static uintptr_t reserve_prt(uint64_t size, uint64_t alignment) {
-    static const struct { uintptr_t lo, hi; } windows[]={
+    const struct { uintptr_t lo, hi; } windows[]={
         // R19 streaming reaches +0x41dd000000, beyond the old guard.
         // Prefer a complete window, then narrower ranges retaining both
         // +0x3818800000 and the high streaming pages before legacy fallbacks.
+        {early_lo,early_hi},
+        {0x2400000000ULL,0x4400000000ULL},
+        {0x2600000000ULL,0x4200000000ULL},
         {0x2700000000ULL,0x4400000000ULL},
         // R20 streamed from +0x3104800000 through the previous high
         // offsets. Slide in 256 MiB steps to fit between host mappings.
@@ -423,19 +449,26 @@ static uintptr_t reserve_prt(uint64_t size, uint64_t alignment) {
     const uintptr_t step=alignment>0x10000000ULL ? alignment : 0x10000000ULL;
     unsigned conflicts=0;
     for (size_t w=0;w<sizeof(windows)/sizeof(*windows);++w) {
+        if (!w && !early_base) continue;
+        if (!w && (align_up(early_base,alignment)!=early_base || overlaps(early_base,early_base+size,0))) {
+            munmap((void*)(early_base+early_lo),early_hi-early_lo);
+            early_base=0;
+            continue;
+        }
         size_t span=windows[w].hi-windows[w].lo;
-        for (uintptr_t at=align_up(GOW_PRT_BASE,alignment);
+        for (uintptr_t at=w ? align_up(GOW_PRT_BASE,alignment) : early_base;
              at>=GOW_PRT_BASE && at<=0x8000000000ULL-windows[w].hi;at+=step) {
             if (overlaps(at,at+size,0)) continue;
             uintptr_t start=at+windows[w].lo, end=start+span;
             void *want=(void*)start;
-            void *got=mmap(want,span,PROT_NONE,
+            void *got=!w ? want : mmap(want,span,PROT_NONE,
                 MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE|MAP_FIXED_NOREPLACE,-1,0);
             if (got!=want) {
                 if (got!=MAP_FAILED) munmap(got,span);
                 ++conflicts;
                 continue;
             }
+            if (!w) early_base=0;
             size_t idx=vma_index(at), before=vma_count;
             if (vma_insert(idx,(Vma){at,start,KIND_RESERVED,0,0,GOW_SPARSE,{0}}) ||
                 vma_insert(idx+1,(Vma){start,end,KIND_RESERVED,0,0,GOW_GUARD,{0}}) ||

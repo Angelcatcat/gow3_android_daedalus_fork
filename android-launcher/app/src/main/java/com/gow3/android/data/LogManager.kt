@@ -50,7 +50,26 @@ internal class LogManager(private val activity: Activity) {
         }
     }
 
+    private var captureChoice: String? = null
+
     fun launchExport(onResult: (LogResult) -> Unit) {
+        val dir = File(logsDir(), "gpu-capture")
+        val token = runCatching { File(dir, "capture.pending").readText() }.getOrNull()
+        if (token.isNullOrBlank() || File(dir, "complete.txt").length() == 0L) {
+            openExport(null, onResult)
+            return
+        }
+        val pt = activity.resources.configuration.locales[0].language == "pt"
+        android.app.AlertDialog.Builder(activity)
+            .setTitle(if (pt) "Incluir a captura da GPU?" else "Include the GPU capture?")
+            .setNegativeButton(if (pt) "Só logs" else "Logs only") { _, _ -> openExport(null, onResult) }
+            .setPositiveButton(if (pt) "Incluir captura" else "Include capture") { _, _ -> openExport(token, onResult) }
+            .setOnCancelListener { onResult(LogResult.Cancelled) }
+            .show()
+    }
+
+    private fun openExport(token: String?, onResult: (LogResult) -> Unit) {
+        captureChoice = token
         ro.cobrabm.fexdroid.Diagnostics.record(activity, "Log export requested")
         if (!LogArchive.hasLogs(logsDir())) {
             onResult(LogResult.Failed(activity.getString(R.string.log_no_logs)))
@@ -73,6 +92,8 @@ internal class LogManager(private val activity: Activity) {
     /** @return 当请求属于我们且已被消费时返回 true。 */
     fun onActivityResult(requestCode: Int, resultCode: Int, intent: Intent?): Boolean {
         if (requestCode != REQUEST_EXPORT) return false
+        val token = captureChoice
+        captureChoice = null
         val callback = pending
         pending = null
 
@@ -82,7 +103,7 @@ internal class LogManager(private val activity: Activity) {
             return true
         }
         Thread {
-            val result = exportTo(uri)
+            val result = exportTo(uri, token)
             activity.runOnUiThread { callback?.invoke(result) }
         }.start()
         return true
@@ -92,17 +113,21 @@ internal class LogManager(private val activity: Activity) {
      * 先把日志目录树打包成临时 zip（SAF 流不可 seek），再复制到选择器返回的 URI。
      * 无论成功或失败，临时文件始终会被删除。
      */
-    private fun exportTo(uri: Uri): LogResult {
+    private fun exportTo(uri: Uri, token: String?): LogResult {
         val logs = logsDir()
         if (!LogArchive.hasLogs(logs)) return LogResult.Failed(activity.getString(R.string.log_no_logs))
         val temporary = File(activity.cacheDir, "gow2018-${System.nanoTime()}.zip")
         return try {
-            LogArchive.pack(logs, temporary)
+            val marker = File(logs, "gpu-capture/capture.pending")
+            if (token != null) check(marker.readText() == token)
+            LogArchive.pack(logs, temporary, token != null)
+            if (token != null) check(marker.readText() == token)
             val output = activity.contentResolver.openOutputStream(uri)
                 ?: return LogResult.Failed(activity.getString(R.string.log_write_failed))
             output.use { out ->
                 FileInputStream(temporary).use { it.copyTo(out) }
             }
+            if (token != null && runCatching { marker.readText() }.getOrNull() == token) marker.delete()
             LogResult.Success(activity.getString(R.string.log_exported_fmt, displayName(uri) ?: activity.getString(R.string.selected_location)))
         } catch (ex: Exception) {
             LogResult.Failed(activity.getString(R.string.log_export_failed_fmt, ex.message ?: activity.getString(R.string.unknown_error)))

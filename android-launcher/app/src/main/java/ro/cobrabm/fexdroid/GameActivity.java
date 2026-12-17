@@ -644,12 +644,16 @@ public final class GameActivity extends Activity {
         File dir=new File(Diagnostics.directory(this),"gpu-capture");
         try {
             if (!dir.isDirectory() && !dir.mkdirs()) throw new java.io.IOException();
+            File marker=new File(dir,"capture.pending");
+            if (marker.exists() && !marker.delete()) throw new java.io.IOException();
             File[] previous=dir.listFiles();
             if (previous!=null) for (File f:previous) {
                 String name=f.getName();
                 if (name.matches("[0-9]+[.]raw|passes[.]txt|complete[.]txt|request") && !f.delete())
                     throw new java.io.IOException();
             }
+            java.nio.file.Files.write(marker.toPath(),java.util.UUID.randomUUID().toString()
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
             if (!new File(dir,"request").createNewFile()) throw new java.io.IOException();
             gpuRequested=true;
             closeDrawer();

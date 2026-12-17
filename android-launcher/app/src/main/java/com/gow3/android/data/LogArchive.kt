@@ -76,7 +76,7 @@ internal object LogArchive {
                     }
                 }
                 (line.startsWith("GOW2018 bind:") || line.startsWith("GOW2018 table:") || line.startsWith("GOW2018 tables:") || line.startsWith("GOW2018 rejected:")) && samples.size < 640 -> samples.add(line.take(300))
-                line.startsWith("Wait profile:") || line.startsWith("GPU: deferred image") ||
+                line.startsWith("GOW2018 buffers:") || line.startsWith("Wait profile:") || line.startsWith("GPU: deferred image") ||
                 line.startsWith("GOW2018 stability:") || line.contains("<Critical>") ||
                 line.startsWith("Failed allocating image") ||
                 line.startsWith("GOW2018 capture:") || line.startsWith("GOW2018 swizzle:") ||
@@ -106,7 +106,7 @@ internal object LogArchive {
         }.toByteArray(Charsets.UTF_8)
     }
 
-    fun pack(logs: File, target: File) {
+    fun pack(logs: File, target: File, includeGpu: Boolean = false) {
         val root = logs.parentFile ?: throw IllegalStateException("logs has no parent directory")
         ZipOutputStream(target.outputStream().buffered()).use { zip ->
             val summary = runCatching { graphicsSummary(File(logs, "android-game.log")) }.getOrNull()
@@ -115,7 +115,7 @@ internal object LogArchive {
                 zip.write(summary)
                 zip.closeEntry()
             }
-            val inventory = listOf("gpu-capture-r17", "gpu-capture").mapNotNull { name ->
+            val inventory = (if (includeGpu) listOf("gpu-capture") else emptyList()).mapNotNull { name ->
                 val dir = File(logs, name)
                 if (!dir.isDirectory) return@mapNotNull null
                 val grids = dir.listFiles()?.count { it.name.endsWith(".raw") && it.length() > 0 } ?: 0
@@ -127,7 +127,11 @@ internal object LogArchive {
                 zip.write(inventory.joinToString("\n").toByteArray())
                 zip.closeEntry()
             }
-            logs.walkTopDown().forEach { file ->
+            logs.walkTopDown().onEnter { dir ->
+                dir == logs || !dir.name.startsWith("gpu-capture") ||
+                    (includeGpu && dir == File(logs, "gpu-capture"))
+            }.forEach { file ->
+                if (file.name in setOf("capture-inventory.txt", "capture.pending", "request")) return@forEach
                 val relative = file.relativeTo(root).invariantSeparatorsPath
                 if (file.isDirectory) {
                     zip.putNextEntry(ZipEntry("$relative/"))

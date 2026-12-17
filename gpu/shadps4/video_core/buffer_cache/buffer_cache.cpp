@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <magic_enum/magic_enum.hpp>
 #include "gow3_copy.h"
+#include "video_core/gow_graphics_log.h"
 #include "gow3_toggles.h"
 #include "common/alignment.h"
 #include "core/memory.h"
@@ -166,7 +167,35 @@ void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool as
             std::max<VAddr>(Common::AlignDown(device_addr, WindowSize), arena->cpu_addr);
         const VAddr window_end = std::min<VAddr>(
             std::max<VAddr>(window_start + WindowSize, device_addr + size), arena_end);
-        DownloadMemory(arena, window_start, window_end - window_start);
+        // A fault still waits for fresh data. Where nearby GPU writes are
+        // sparse, batch their exact ranges into the same transfer and fence.
+        VAddr first=window_start, last=window_end;
+        static const bool batch=[] {
+            const char* value=std::getenv("GOW2018_BATCH_BUFFERS");
+            return value && *value=='1';
+        }();
+        if (batch && size<=WindowSize && memory_tracker->IsRegionGpuModified(device_addr,size)) {
+            constexpr u64 Cluster=4_MB;
+            const VAddr base=Common::AlignDown(device_addr,Cluster);
+            const VAddr lower=std::max<VAddr>(base,arena->cpu_addr);
+            const VAddr upper=std::min<VAddr>(base+Cluster,arena_end);
+            // Avoid speculative bulk downloads and very fragmented submissions.
+            u64 extra=0;
+            unsigned pieces=0;
+            auto count=[&](VAddr a,VAddr b) {
+                if (b>a) { extra+=b-a; ++pieces; }
+            };
+            if (lower<first) gpu_modified_ranges.ForEachInRange(lower,first-lower,count);
+            if (last<upper) gpu_modified_ranges.ForEachInRange(last,upper-last,count);
+            if (extra && extra<=256_KB && pieces<=64) {
+                first=std::min(first,lower);
+                last=std::max(last,upper);
+                GowGraphicsLog::batches.fetch_add(1,std::memory_order_relaxed);
+            }
+        }
+        (is_write ? GowGraphicsLog::writeRequests : GowGraphicsLog::readRequests)
+            .fetch_add(1,std::memory_order_relaxed);
+        DownloadMemory(arena, first, last-first);
         if (is_write) {
             memory_tracker->MarkRegionAsCpuModified(device_addr, size);
         }
@@ -206,6 +235,8 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
     for (auto& copy : copies) {
         copy.dstOffset += download.offset;
     }
+    GowGraphicsLog::downloads.fetch_add(1,std::memory_order_relaxed);
+    GowGraphicsLog::downloadBytes.fetch_add(total_size_bytes,std::memory_order_relaxed);
     runtime.CopyBuffer(arena, download.buffer, copies);
     scheduler.Finish();
 

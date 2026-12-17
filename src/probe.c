@@ -664,6 +664,10 @@ int main(int argc, char **argv) {
 #endif
     /* The guest CPU allocates the memory the guest may hold pointers to through this (below
      * 1 TiB). No-op on x86-64 hosts (src/runtime_cpu.c). */
+#ifdef __ANDROID__
+    if (argc>1 && strcmp(argv[1],"--vulkan-only") && getenv("GOW3_ANDROID_PORT"))
+        runtime_memory_reserve();
+#endif
     guest_cpu_init(runtime_low_map);
 #endif
     if (argc == 2 && !strcmp(argv[1], "--vulkan-only")) return vulkan_smoke();

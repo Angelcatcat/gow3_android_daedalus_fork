@@ -39,10 +39,20 @@ fun main(args: Array<String>) {
     ZipFile(zip).use { z ->
         val summary = z.getInputStream(z.getEntry("logs/graphics-summary.txt")).bufferedReader().readText()
         check(summary.contains("Host fault") && summary.contains("0x5918800000"))
-        check(z.getEntry("logs/gpu-capture/1.raw").size == 3L)
-        check(z.getEntry("logs/gpu-capture-r17/51.raw").size == 20736L)
-        val inventory = z.getInputStream(z.getEntry("logs/capture-inventory.txt")).bufferedReader().readText()
-        check(inventory.contains("gpu-capture-r17 raw=51 grids=51") && inventory.contains("gpu-capture raw=1"))
+        check(z.entries().asSequence().none { it.name.contains("gpu-capture") })
+        check(z.getEntry("logs/capture-inventory.txt") == null)
     }
-    println("PASS: graphics summary and full raw log")
+    File(capture, "capture.pending").writeText("manual")
+    LogArchive.pack(logs, zip, includeGpu = true)
+    ZipFile(zip).use { z ->
+        check(z.getEntry("logs/gpu-capture/capture.pending") == null)
+        check(z.getEntry("logs/gpu-capture/1.raw").size == 3L)
+        check(z.getEntry("logs/gpu-capture-r17/51.raw") == null)
+        val inventory = z.getInputStream(z.getEntry("logs/capture-inventory.txt")).bufferedReader().readText()
+        check(!inventory.contains("gpu-capture-r17") && inventory.contains("gpu-capture raw=1"))
+    }
+    LogArchive.pack(logs, zip)
+    ZipFile(zip).use { z -> check(z.getEntry("logs/gpu-capture/1.raw") == null) }
+    check(File(legacy, "51.raw").isFile && File(capture, "1.raw").isFile)
+    println("PASS: graphics summary, logs only, opt-in capture, no legacy attachments")
 }

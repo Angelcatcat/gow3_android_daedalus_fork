@@ -40,7 +40,11 @@ int main(void) {
     assert(mmap(busy,180224,PROT_READ|PROT_WRITE,
                 MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE,-1,0)==busy);
     *(int*)busy=163;
+    runtime_memory_reserve();
+    assert(early_base && early_lo<=0x26aa000000ULL && early_hi>=0x4200000000ULL);
+    uintptr_t expected=early_base;
     assert(!reserve_range(&base,GOW_PRT_SIZE,MAP_NO_OVERWRITE,PAGE));
+    assert((uintptr_t)base==expected && !early_base);
     assert(!set_prt(0,base,GOW_PRT_SIZE));
     int64_t phys=0;
     assert(!direct_allocate(0,POOL_SIZE,8<<20,PAGE,0,&phys));
@@ -63,8 +67,8 @@ int main(void) {
     assert(*(unsigned char*)e.start==42);
     phys+=e.length;
     assert(runtime_memory_clamp((uintptr_t)fixed,131072)==65536);
-    const uintptr_t samples[]={0x3104800000ULL,0x34d6800000ULL,0x41dd000000ULL};
-    for (size_t i=0;i<3;++i) {
+    const uintptr_t samples[]={0x26aa000000ULL,0x26fe000000ULL,0x2ff3840000ULL,0x3104800000ULL,0x34d6800000ULL,0x41dd000000ULL};
+    for (size_t i=0;i<sizeof(samples)/sizeof(*samples);++i) {
         void *page=(char*)base+samples[i];
         size_t idx=vma_index((uintptr_t)page);
         assert(idx<vma_count && vmas[idx].phys==GOW_GUARD);

@@ -405,6 +405,12 @@ static void drop_range(uintptr_t start, uintptr_t end) {
 #define GOW_GUARD (UINT64_MAX-1)
 static uintptr_t reserve_prt(uint64_t size, uint64_t alignment) {
     static const struct { uintptr_t lo, hi; } windows[]={
+        // R19 streaming reaches +0x41dd000000, beyond the old guard.
+        // Prefer a complete window, then narrower ranges retaining both
+        // +0x3818800000 and the high streaming pages before legacy fallbacks.
+        {0x2700000000ULL,0x4400000000ULL},
+        {0x3200000000ULL,0x4300000000ULL},
+        {0x3800000000ULL,0x4200000000ULL},
         {0x2700000000ULL,0x4100000000ULL},
         {0x3200000000ULL,0x4000000000ULL},
         {0x3800000000ULL,0x3f00000000ULL},

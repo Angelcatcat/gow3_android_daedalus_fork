@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <condition_variable>
 #include <deque>
@@ -766,7 +767,15 @@ public:
         if (!IsRecordingDeferred()) {
             return;
         }
-        ASSERT(bytes + 1024 <= RecordChunk::Capacity);
+        // Large texture transfers can exceed a chunk. Drain previous work
+        // and consume the caller's span synchronously until the next kick.
+        if (bytes > RecordChunk::Capacity - 1024) {
+            static std::atomic<unsigned> reports{};
+            if (reports.fetch_add(1, std::memory_order_relaxed) < 8)
+                std::fprintf(stderr, "GOW2018 stability: direct record bytes=%zu\n", bytes);
+            (void)CommandBuffer();
+            return;
+        }
         if (RecordChunk::Capacity - CurrentChunk().Size() < bytes + 1024) {
             RetireChunk();
         }
@@ -782,6 +791,7 @@ public:
         // Room for the data and the command that follows it, so both stay in one chunk.
         const size_t bytes = data.size_bytes();
         ReserveRecordData(bytes + alignof(T));
+        if (!IsRecordingDeferred()) return data;
         auto* dst = static_cast<T*>(CurrentChunk().Allocate(bytes, alignof(T)));
         std::memcpy(dst, data.data(), bytes);
         return {dst, data.size()};

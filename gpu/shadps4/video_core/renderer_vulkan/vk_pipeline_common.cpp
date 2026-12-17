@@ -55,6 +55,10 @@ void Pipeline::BindResources(DescriptorWrites& set_writes,
                      32;
         }
         scheduler.ReserveRecordData(bytes);
+        if (!scheduler.IsRecordingDeferred()) {
+            scheduler.CommandBuffer().pushDescriptorSetKHR(bind_point, layout, 0, set_writes);
+            return;
+        }
         const auto writes = scheduler.RecordData(std::span<const vk::WriteDescriptorSet>{set_writes});
         auto* patched = const_cast<vk::WriteDescriptorSet*>(writes.data());
         for (size_t i = 0; i < writes.size(); ++i) {

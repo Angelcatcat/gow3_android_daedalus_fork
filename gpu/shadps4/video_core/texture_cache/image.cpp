@@ -3,6 +3,7 @@
 
 #include "gow3_toggles.h"
 #include <ranges>
+#include <cstdio>
 #include "common/assert.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
@@ -119,6 +120,18 @@ void UniqueImage::Create(const vk::ImageCreateInfo& image_ci) {
     VmaAllocationInfo alloc_info{};
     VkResult result = vmaCreateImage(allocator, &image_ci_unsafe, &alloc_ci, &unsafe_image,
                                      &allocation, &alloc_info);
+    if (result == VK_ERROR_OUT_OF_DEVICE_MEMORY) {
+        // A new pooled block may exceed the reported budget even when a
+        // single exact-size allocation fits. Try once without growing the pool.
+        auto retry = alloc_ci;
+        retry.flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
+        result = vmaCreateImage(allocator, &image_ci_unsafe, &retry, &unsafe_image,
+                                &allocation, &alloc_info);
+        std::fprintf(stderr, "GOW2018 stability: dedicated retry %ux%ux%u layers=%u mips=%u format=%d result=%d\n",
+                     image_ci_unsafe.extent.width, image_ci_unsafe.extent.height,
+                     image_ci_unsafe.extent.depth, image_ci_unsafe.arrayLayers,
+                     image_ci_unsafe.mipLevels, int(image_ci_unsafe.format), int(result));
+    }
     ASSERT_MSG(result == VK_SUCCESS, "Failed allocating image with error {}",
                vk::to_string(vk::Result{result}));
     image = vk::Image{unsafe_image};

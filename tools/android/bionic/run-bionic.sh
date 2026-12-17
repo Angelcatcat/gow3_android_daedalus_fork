@@ -40,6 +40,8 @@ export GOW3_IME_FILE="$base/ime.request" GOW3_AUDIO_FIFO="$base/audio.fifo"
 export GOW3_PRESENT_SOCKET="$base/present.sock"
 export GOW3_READBACK_LINEAR=1 GOW3_READBACKS=1
 export GOW2018_SHADER_TABLES=1
+export GOW3_BACKGROUND_WARMUP=0 GOW3_PARALLEL_WARMUP=0
+echo 'GOW2018 stability: serial pipeline warmup before gameplay'
 export GOW2018_FILTER_ALPHA=1 GOW2018_FILTER_ADD=1
 if [ "$(setting gow2018_filter_alpha)" = 0 ]; then export GOW2018_FILTER_ALPHA=0; fi
 if [ "$(setting gow2018_filter_add)" = 0 ]; then export GOW2018_FILTER_ADD=0; fi

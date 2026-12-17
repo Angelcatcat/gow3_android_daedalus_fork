@@ -76,6 +76,8 @@ internal object LogArchive {
                     }
                 }
                 (line.startsWith("GOW2018 bind:") || line.startsWith("GOW2018 table:") || line.startsWith("GOW2018 tables:") || line.startsWith("GOW2018 rejected:")) && samples.size < 640 -> samples.add(line.take(300))
+                line.startsWith("GOW2018 stability:") || line.contains("<Critical>") ||
+                line.startsWith("Failed allocating image") ||
                 line.startsWith("GOW2018 capture:") || line.startsWith("GOW2018 swizzle:") ||
                 line.startsWith("GOW2018: PRT guard") || line.startsWith("GOW2018: sparse map rejected") ||
                 line.startsWith("GOW2018: batch failure") || line.startsWith("GOW2018: sparse mapping") ||

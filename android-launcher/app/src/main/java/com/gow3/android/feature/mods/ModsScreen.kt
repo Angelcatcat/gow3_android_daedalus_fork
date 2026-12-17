@@ -46,12 +46,6 @@ internal fun ModsScreen() {
         Toggle(tr("Correção de iluminação (DMA)", "Lighting fix (DMA)"), ini["gow2018_dma"] != "0") {
             save(mapOf("gow2018_dma" to if(it) "1" else "0"))
         }
-        Toggle(tr("Leitura precisa da GPU", "Precise GPU readbacks"), ini["gow2018_precise"] != "0") {
-            save(mapOf("gow2018_precise" to if(it) "1" else "0"))
-        }
-        Toggle(tr("Desativar LRZ no Turnip", "Disable LRZ on Turnip"), ini["gow2018_nolrz"] != "0") {
-            save(mapOf("gow2018_nolrz" to if(it) "1" else "0"))
-        }
         Text(tr("Perfis do Bachata","Bachata presets"),color=colors.gold,fontWeight=FontWeight.Bold)
         for ((label,mode,reduced) in listOf(
             Triple(tr("720p · Gráficos baixos","720p · Low graphics"),"720p",true),

@@ -1386,33 +1386,11 @@ void Rasterizer::DispatchRecord(const ComputePipeline* pipeline, const DrawPredi
     if (FrameCapture::Active()) {
         FrameCapture::Dispatch(cs.pgm_hash, dim_x, dim_y, dim_z);
     }
-    const u64 threads = u64(cs_program.num_thread_x.full) * cs_program.num_thread_y.full *
-                        cs_program.num_thread_z.full;
-    const bool split = cs.uses_ordered_count && dim_x > 1 && dim_y == 1 && dim_z == 1 &&
-                       threads > 0 && threads <= 64;
-    if (split) GowGraphicsLog::Ordered(cs.pgm_hash, dim_x, threads);
     const auto predicate_state = predication.CapturePredicate();
     scheduler.Record([=, this](vk::CommandBuffer cmdbuf) {
         cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, handle);
         predication.BeginDraw(cmdbuf, std::nullopt, pred.predicated, predicate_state);
-        if (!split) {
-            cmdbuf.dispatch(dim_x, dim_y, dim_z);
-        } else {
-            // Preserve WorkgroupId while serializing reservations in the shared GDS buffer.
-            const vk::MemoryBarrier2 barrier{
-                .srcStageMask = vk::PipelineStageFlagBits2::eComputeShader,
-                .srcAccessMask = vk::AccessFlagBits2::eShaderWrite,
-                .dstStageMask = vk::PipelineStageFlagBits2::eComputeShader,
-                .dstAccessMask = vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eShaderWrite,
-            };
-            for (u32 group = 0; group < dim_x; ++group) {
-                if (group) {
-                    cmdbuf.pipelineBarrier2(vk::DependencyInfo{
-                        .memoryBarrierCount = 1, .pMemoryBarriers = &barrier});
-                }
-                cmdbuf.dispatchBase(group, 0, 0, 1, 1, 1);
-            }
-        }
+        cmdbuf.dispatch(dim_x, dim_y, dim_z);
         predication.EndDraw(cmdbuf, std::nullopt, pred.predicated, predicate_state);
     });
     DebugState.IncDispatch();

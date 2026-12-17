@@ -38,8 +38,27 @@ internal object LogArchive {
         var wrongSource = 0L
         var errors = 0L
         var seen = false
+        var frameReports = 0
+        var lastShader = "none"
+        var lastStage = "launch"
+        var lastLine = ""
         val counts = Regex("indexed=([0-9]+) unresolved=([0-9]+)")
         file.forEachLine { line ->
+            if (line.isNotBlank()) lastLine = line.take(220)
+            when {
+                line.startsWith("GOW 2018 | ") -> lastStage = line.take(100)
+                line.startsWith("GOW2018 CUSA") -> lastStage = "eboot checked"
+                line.startsWith("Runtime: SystemService: splash screen hidden") -> lastStage = "splash hidden"
+                line.startsWith("GOW2018 SRT: hash=") -> {
+                    lastShader = line.substringAfter("hash=").substringBefore(' ').take(20)
+                    if (frameReports == 0) lastStage = "shader processing"
+                }
+                line.startsWith("Frame stats:") -> {
+                    ++frameReports
+                    lastStage = "frame statistics"
+                }
+                line.startsWith("Guest fault") || line.startsWith("STOP:") -> lastStage = "runtime fault or stop"
+            }
             when {
                 line.startsWith("GOW2018 GPU: dynamic constants=") || line.startsWith("GOW2018 profile:") -> {
                     seen = true
@@ -69,6 +88,8 @@ internal object LogArchive {
         if (!seen) return null
         return buildString {
             appendLine("GOW 2018 | GPU | " + file.name)
+            appendLine("Boot | lastStage=$lastStage frameReports=$frameReports lastSrt=$lastShader")
+            appendLine("Last log line | $lastLine")
             header.forEach { appendLine(it) }
             appendLine("Shader compilation | indexed=$indexed unresolved=$unresolved missingWords=$wrongSource")
             appendLine("Native error lines=$errors")

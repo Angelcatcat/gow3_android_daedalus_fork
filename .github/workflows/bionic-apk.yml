@@ -71,9 +71,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          baseline=863d61f256e58ed4a3092b497f55a7f34afdd6a5
+          baseline=3fe051d63f26439d469465719cc9dbc761781c16
           if git fetch --depth=1 origin "$baseline" && git diff --quiet "$baseline" HEAD -- cpu src gpu third_party .gitmodules tools/android/bionic/prepare tools/android/bionic/present tools/android/bionic/build_*.sh tools/android/bionic/driver*.json &&
-             gh run download 49846466970 -n GOW2018-Bionic-arm64 -D "$RUNNER_TEMP/gow-base" &&
+             gh run download 49921293263 -n GOW2018-Bionic-arm64 -D "$RUNNER_TEMP/gow-base" &&
              python tools/android/bionic/reuse_gow2018.py "$RUNNER_TEMP"/gow-base/*.apk; then
             echo 'ready=yes' >> "$GITHUB_OUTPUT"
           fi

@@ -344,7 +344,6 @@ namespace {
 using namespace Shader;
 
 struct PassInfo {
-    u32 blockedPhi{}, blockedFlat{}, blockedOp{};
     struct PointerListCompare {
         bool operator()(const IR::Value& a, const IR::Value& b) const {
             // Keep order with the following criteria:
@@ -940,16 +939,16 @@ static bool ComputeOffset(SrtProgram& p, PassInfo& pass_info, const IR::Value& o
     switch (inst->GetOpcode()) {
     case IR::Opcode::Phi: {
         // Uniform incoming offsets are independent of the execution path (#5673).
-        if (!inst->NumArgs()) { ++pass_info.blockedPhi; return false; }
+        if (!inst->NumArgs()) return false;
         const auto first = inst->Arg(0);
         for (size_t i = 1; i < inst->NumArgs(); ++i) {
-            if (inst->Arg(i) != first) { ++pass_info.blockedPhi; return false; }
+            if (inst->Arg(i) != first) return false;
         }
         // Do not follow a loop back edge into the same offset expression.
         if (!first.IsImmediate()) {
             const auto op = first.Inst()->GetOpcode();
             if (op != IR::Opcode::GetUserData && op != IR::Opcode::ReadConst &&
-                op != IR::Opcode::ReadConstBuffer) { ++pass_info.blockedPhi; return false; }
+                op != IR::Opcode::ReadConstBuffer) return false;
         }
         return EmitOperand(p, pass_info, first);
     }
@@ -962,7 +961,6 @@ static bool ComputeOffset(SrtProgram& p, PassInfo& pass_info, const IR::Value& o
             p.insert(p.end(), {OpFlat, offset});
             return true;
         }
-        ++pass_info.blockedFlat;
         return false;
     case IR::Opcode::IAdd32: return EmitComputeOffsetOp(p, pass_info, inst, OpAdd, 2);
     case IR::Opcode::ISub32: return EmitComputeOffsetOp(p, pass_info, inst, OpSub, 2);
@@ -982,10 +980,8 @@ static bool ComputeOffset(SrtProgram& p, PassInfo& pass_info, const IR::Value& o
     case IR::Opcode::BitFieldUExtract:
         return EmitComputeOffsetOp(p, pass_info, inst, OpBitFieldUExtract, 3);
     default:
-        if (++pass_info.blockedOp == 1) {
-            LOG_ERROR(Render_Recompiler, "Unexpected instruction for offset computation, {}",
-                      magic_enum::enum_name(inst->GetOpcode()));
-        }
+        LOG_ERROR(Render_Recompiler, "Unexpected instruction for offset computation, {}",
+                  magic_enum::enum_name(inst->GetOpcode()));
         return false;
     }
 }
@@ -1054,7 +1050,6 @@ static void GenerateSrtProgram(Info& info, PassInfo& pass_info) {
     for (;;) {
         const auto before = pass_info.dst_off_dw;
         progress.missed = 0;
-        pass_info.blockedPhi = pass_info.blockedFlat = pass_info.blockedOp = 0;
         for (const auto& [sgpr_base, root] : pass_info.srt_roots) {
             VisitPointer(IR::Value(static_cast<u32>(sgpr_base)), root, pass_info, program, progress);
         }
@@ -1062,10 +1057,9 @@ static void GenerateSrtProgram(Info& info, PassInfo& pass_info) {
         ++retries;
     }
     if (progress.indexed || progress.missed) {
-        std::fprintf(stderr, "GOW2018 SRT: hash=%#llx indexed=%u unresolved=%u retries=%u phi=%u flatDependency=%u unsupported=%u\n",
+        std::fprintf(stderr, "GOW2018 SRT: hash=%#llx indexed=%u unresolved=%u retries=%u\n",
                      static_cast<unsigned long long>(info.pgm_hash), progress.indexed,
-                     progress.missed, retries, pass_info.blockedPhi, pass_info.blockedFlat,
-                     pass_info.blockedOp);
+                     progress.missed, retries);
     }
     program.push_back(OpEnd);
     const size_t size = program.size() * sizeof(u32);

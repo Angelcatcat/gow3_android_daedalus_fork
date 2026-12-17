@@ -15,8 +15,17 @@ fun main(args: Array<String>) {
     ZipFile(zip).use { z ->
         val summary = z.getInputStream(z.getEntry("logs/graphics-summary.txt")).bufferedReader().readText()
         check(summary.contains("indexed=3 unresolved=1") && summary.contains("stage=vertex"))
+        check(summary.contains("frameReports=1 lastSrt=0x1234"))
         check(summary.contains("30 FPS") && summary.contains("emptyBuf=1"))
         check(z.getInputStream(z.getEntry("logs/android-game.log")).bufferedReader().readText() == log.readText())
+    }
+    log.writeText("GOW2018 profile: base=r10\nRuntime: SystemService: splash screen hidden\n" +
+        "GOW2018 SRT: hash=0x5a56eda4 indexed=0 unresolved=54 retries=1\nGPU SetQueueReg\n")
+    LogArchive.pack(logs, zip)
+    ZipFile(zip).use { z ->
+        val summary = z.getInputStream(z.getEntry("logs/graphics-summary.txt")).bufferedReader().readText()
+        check(summary.contains("lastStage=shader processing frameReports=0 lastSrt=0x5a56eda4"))
+        check(summary.contains("Last log line | GPU SetQueueReg"))
     }
     println("PASS: graphics summary and full raw log")
 }

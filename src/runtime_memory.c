@@ -403,6 +403,7 @@ static void drop_range(uintptr_t start, uintptr_t end) {
  * Only the middle VMA owns a host mapping. The two outer VMAs stay
  * guest-only and still require NOREPLACE, even after a base change. */
 #define GOW_GUARD (UINT64_MAX-1)
+static uintptr_t guard_start, guard_end;
 static uintptr_t reserve_prt(uint64_t size, uint64_t alignment) {
     static const struct { uintptr_t lo, hi; } windows[]={
         // R19 streaming reaches +0x41dd000000, beyond the old guard.
@@ -443,6 +444,7 @@ static uintptr_t reserve_prt(uint64_t size, uint64_t alignment) {
                 munmap(got,span);
                 return 0;
             }
+            guard_start=start; guard_end=end;
             printf("GOW2018: PRT guard base=%p start=%p end=%p retries=%u\n",
                    (void*)at,want,(void*)end,conflicts);
             return at;
@@ -598,6 +600,35 @@ static int32_t unmap_locked(uintptr_t start, uint64_t size, int notify) {
             uintptr_t a=vmas[i].start>start ? vmas[i].start : start, b=vmas[i].end<end ? vmas[i].end : end;
             queue_hook(HOOK_UNMAP,a,b-a);
         }
+#ifndef _WIN32
+    // R21: an unmapped PRT tile was reclaimed by the host before the next
+    // upload. Keep the address reserved between uses. Only replace a range
+    // still fully owned by our guard or direct mappings, never a hole.
+    if (guard_start && start>=guard_start && end<=guard_end && start<end &&
+        covered(start,end,1)) {
+        int owned=1;
+        for (size_t j=vma_index(start);j<vma_count && vmas[j].start<end;++j) {
+            if (vmas[j].kind!=KIND_DIRECT &&
+                !(vmas[j].kind==KIND_RESERVED && vmas[j].phys==GOW_GUARD)) {
+                owned=0; break;
+            }
+        }
+        if (owned) {
+            int error;
+            size_t i=carve(start,end,&error);
+            if (!error && !host_map(start,end-start,0,1,0)) {
+                size_t next=vma_index(end);
+                if (i && vmas[i-1].end==start && vmas[i-1].kind==KIND_RESERVED &&
+                    vmas[i-1].phys==GOW_GUARD) start=vmas[--i].start;
+                if (next<vma_count && vmas[next].start==end && vmas[next].kind==KIND_RESERVED &&
+                    vmas[next].phys==GOW_GUARD) end=vmas[next++].end;
+                vmas[i]=(Vma){start,end,KIND_RESERVED,0,0,GOW_GUARD,{0}};
+                if (next>i+1) vma_erase(i+1,next-i-1);
+                return 0;
+            }
+        }
+    }
+#endif
     for (size_t i=vma_index(start); i<vma_count && vmas[i].start<end; ++i) {
         uintptr_t a=vmas[i].start>start ? vmas[i].start : start, b=vmas[i].end<end ? vmas[i].end : end;
         if (!sparse_reservation(i) && host_unmap(a,b-a)) return INVALID;

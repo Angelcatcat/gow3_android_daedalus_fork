@@ -54,6 +54,11 @@ int main(void) {
     memset(e.start,42,e.length);
     assert(*(int*)busy==163);
     assert(!direct_unmap(e.start,e.length));
+    // A host allocation must not be able to steal a released tile.
+    assert(runtime_memory_clamp((uintptr_t)e.start,1)==0);
+    void *steal=mmap(e.start,e.length,PROT_READ|PROT_WRITE,
+                     MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE,-1,0);
+    assert(steal==MAP_FAILED && errno==EEXIST);
     assert(!batch_map2(&e,1,&done,MAP_FIXED_FLAG) && done==1);
     assert(*(unsigned char*)e.start==42);
     phys+=e.length;

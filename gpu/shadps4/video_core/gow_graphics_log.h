@@ -12,6 +12,8 @@ inline constexpr const char* stages[] = {"fragment", "tess-control", "tess-eval"
                                          "vertex", "geometry", "compute", "other"};
 inline std::atomic<unsigned> totals[Count]{}, examples[Count]{}, packets{}, window{};
 inline std::atomic<std::uint64_t> recorded[Count][256]{};
+inline std::atomic<unsigned> emptyTables{}, missingSharp{};
+inline std::atomic<std::uint64_t> tableKeys[512]{};
 
 // A null binding may be intentional. Record the descriptor's missing-word mask
 // separately. Sample distinct slots instead of printing per draw.
@@ -20,6 +22,29 @@ inline void Record(Kind kind, unsigned stage, std::uint64_t hash, unsigned slot,
                    unsigned missing = 0) {
     using namespace std;
     totals[kind].fetch_add(1, memory_order_relaxed);
+    if (kind == Table && !bound) emptyTables.fetch_add(1, memory_order_relaxed);
+    if (kind == EmptyTexture && missing == 0xff) missingSharp.fetch_add(1, memory_order_relaxed);
+    if (kind == Table) {
+        // Log the first populated and the first empty occurrence independently.
+        // Fluctuating masks from one dispatch must not exhaust the sample budget.
+        const uint64_t id = (hash ^ (uint64_t(slot) << 36) ^ (uint64_t(stage) << 48) ^
+                             (uint64_t(bound != 0) << 54)) | (1ULL << 63);
+        const auto bucket = (id * 0x9e3779b97f4a7c15ULL) >> 55;
+        for (unsigned j = 0; j < 8; ++j) {
+            auto& entry = tableKeys[(bucket+j)&511];
+            auto old = entry.load(memory_order_relaxed);
+            if (old == id) return;
+            if (!old && entry.compare_exchange_strong(old, id, memory_order_relaxed)) break;
+            if (old == id || j == 7) return;
+        }
+        if (examples[kind].fetch_add(1, memory_order_relaxed) < 192) {
+            fprintf(stderr, "GOW2018 bind: window=%u kind=image-table stage=%s hash=%#llx slot=%u validMask=%#llx requested=%llu bound=%llu\n",
+                window.load(memory_order_relaxed), stages[stage < 6 ? stage : 6],
+                (unsigned long long)hash, slot, (unsigned long long)addr,
+                (unsigned long long)requested, (unsigned long long)bound);
+        }
+        return;
+    }
     if (examples[kind].load(memory_order_relaxed) >= 64) return;
     const uint64_t key = (hash * 0x9e3779b97f4a7c15ULL ^ (uint64_t(slot) << 16) ^
                           (uint64_t(stage) << 8) ^ missing ^
@@ -45,8 +70,8 @@ inline void Report() {
     const auto n = window.fetch_add(1, memory_order_relaxed);
     unsigned values[Count]{};
     for (unsigned i = 0; i < Count; ++i) values[i] = totals[i].exchange(0, memory_order_relaxed);
-    fprintf(stderr, "GOW2018 window: id=%u emptyBuf=%u shortened=%u emptyTex=%u invalidTex=%u dmaPages=%u tableBinds=%u queueReg=%u\n",
+    fprintf(stderr, "GOW2018 window: id=%u emptyBuf=%u shortened=%u emptyTex=%u invalidTex=%u dmaPages=%u tableBinds=%u emptyTables=%u missingSharp=%u queueReg=%u\n",
             n, values[0], values[1], values[2], values[3], values[4], values[5],
-            packets.exchange(0, memory_order_relaxed));
+            emptyTables.exchange(0), missingSharp.exchange(0), packets.exchange(0, memory_order_relaxed));
 }
 } // namespace GowGraphicsLog

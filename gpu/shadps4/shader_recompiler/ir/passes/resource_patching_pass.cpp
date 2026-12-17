@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <limits>
+#include <string>
 #include <atomic>
 #include <cstdio>
 #include <vector>
@@ -15,6 +16,7 @@
 #include "shader_recompiler/ir/passes/ir_passes.h"
 #include "shader_recompiler/ir/passes/resource_pass.h"
 #include "shader_recompiler/ir/program.h"
+#include "shader_recompiler/ir/srt_gvn_table.h"
 #include "shader_recompiler/ir/reinterpret.h"
 #include "shader_recompiler/profile.h"
 #include "video_core/amdgpu/resource.h"
@@ -118,7 +120,7 @@ public:
 
     u32 Add(const ImageResource& desc) {
         const u32 index{Add(image_resources, desc, [&desc](const auto& existing) {
-            return desc.table == existing.table &&
+            return desc.table == existing.table && (!desc.table.count || desc.is_depth == existing.is_depth) &&
                    desc.sharp_fetch == existing.sharp_fetch && desc.is_array == existing.is_array &&
                    desc.mip_fallback_mode == existing.mip_fallback_mode &&
                    desc.constant_mip_index == existing.constant_mip_index &&
@@ -242,6 +244,20 @@ static bool SplitTableOffset(IR::Value value, IR::Value& index, u32& offset, u32
             value = a;
             continue;
         }
+        if (op->GetOpcode() == IR::Opcode::BitwiseOr32) {
+            // An OR with a constant below the stride adds the component
+            // only when those bits are known zero in the scaled index.
+            if (a.IsImmediate()) std::swap(a, b);
+            auto* shifted = a.TryInst();
+            if (!b.IsImmediate() || !shifted ||
+                shifted->GetOpcode() != IR::Opcode::ShiftLeftLogical32 ||
+                !shifted->Arg(1).IsImmediate()) return false;
+            const u32 bits = shifted->Arg(1).U32();
+            if (bits >= 16 || b.U32() >= (1u << bits)) return false;
+            bytes += u64(b.U32()) * scale;
+            value = a;
+            continue;
+        }
         if (op->GetOpcode() == IR::Opcode::IAdd32 || op->GetOpcode() == IR::Opcode::IMul32) {
             if (a.IsImmediate()) std::swap(a, b);
             if (!b.IsImmediate() || a.IsImmediate()) return false;
@@ -267,7 +283,7 @@ static bool SplitTableOffset(IR::Value value, IR::Value& index, u32& offset, u32
     return false;
 }
 
-static TableMatch MatchSharpTable(const SharpReference& sharp) {
+static TableMatch MatchSharpTable(const SharpReference& sharp, SrtGvnTable& values) {
     TableMatch result{};
     if (sharp.num_dwords != 8) return {};
     for (u32 n = 0; n < 8; ++n) {
@@ -300,34 +316,61 @@ static TableMatch MatchSharpTable(const SharpReference& sharp) {
             result.layout = {offset, static_cast<u16>(stride), static_cast<u16>(pointer),
                              0, 32, buffer};
             result.index = index;
-        } else if (index != result.index || offset != result.layout.offset + 4*n ||
+        } else if ((index != result.index &&
+                    values.GetValueNumber(index) != values.GetValueNumber(result.index)) ||
+                   offset != result.layout.offset + 4*n ||
                    pointer != result.layout.pointer || buffer != result.layout.buffer ||
                    stride != result.layout.stride) return {};
     }
     return result;
 }
 
-static void PrepareImageTable(Info& info, ImageResource& image, const TableMatch& match) {
+static void DescribeTableValue(const IR::Value& v, std::string& out, unsigned depth) {
+    if (out.size() >= 140) return;
+    auto* node = v.TryInst();
+    if (!node) {
+        out += v.Type() == IR::Type::U32 ? std::to_string(v.U32()) : "imm";
+        return;
+    }
+    out += IR::NameOf(node->GetOpcode());
+    if (!depth || !node->NumArgs() || node->GetOpcode() == IR::Opcode::Phi) return;
+    out += '(';
+    DescribeTableValue(node->Arg(0), out, depth - 1);
+    if (node->NumArgs() > 1) {
+        out += ',';
+        DescribeTableValue(node->Arg(1), out, depth - 1);
+    }
+    out += ')';
+}
+
+static const char* PrepareImageTable(Info& info, ImageResource& image, const TableMatch& match) {
     auto layout = match.layout;
-    if (!layout.count || image.is_written || image.is_r128 ||
-        layout.pointer + (layout.buffer ? 4u : 2u) > info.srt_info.flattened_bufsize_dw) return;
+    if (image.is_written) return "storage";
+    if (image.is_r128) return "r128";
+    if (!layout.count) return "expression";
+    if (layout.pointer + (layout.buffer ? 4u : 2u) > info.srt_info.flattened_bufsize_dw)
+        return "pointer";
     u32 tables = 0;
     for (const auto& other : info.images) {
         if (!other.table.count) continue;
         ++tables;
         layout.flat = other.table.flat;
-        if (layout == other.table && image.sharp_fetch.clear_masks == other.sharp_fetch.clear_masks) {
+        if (layout == other.table && image.sharp_fetch == other.sharp_fetch &&
+            image.is_array == other.is_array && image.is_depth == other.is_depth &&
+            image.post_op == other.post_op && image.post_op_dw1_mask == other.post_op_dw1_mask) {
             image.table = layout;
-            return;
+            return "reuse";
         }
     }
-    // Bound both speculative reads and the per-stage descriptor budget.
-    if (tables >= 2 || info.srt_info.flattened_bufsize_dw > 0xffffu - 256) return;
+    const u32 budget = info.sw_stage == SwStage::Compute ? EmulatorSettings.gow_compute_tables : 2u;
+    if (tables >= budget) return "device-budget";
+    if (info.srt_info.flattened_bufsize_dw > 0xffffu - 256) return "snapshot-limit";
     layout.flat = static_cast<u16>(info.srt_info.flattened_bufsize_dw);
     info.srt_info.flattened_bufsize_dw += 8u * layout.count;
     info.flattened_ud_buf.resize(info.srt_info.flattened_bufsize_dw);
     image.table = layout;
     info.RefreshGowTable(image);
+    return "new";
 }
 
 void PatchImageSharp(const TableMatch& match, const ResourceDiscovery& resource, Info& info, Descriptors& descriptors,
@@ -368,17 +411,23 @@ void PatchImageSharp(const TableMatch& match, const ResourceDiscovery& resource,
     bool missing = true;
     for (const auto loc : image_res.sharp_fetch.offsets) missing &= loc == UNKNOWN_LOCATION;
     if (missing && EmulatorSettings.gow_image_tables) {
-        PrepareImageTable(info, image_res, match);
-        const auto& t = image_res.table;
+        const char* result = PrepareImageTable(info, image_res, match);
+        const auto& t = match.layout;
         static std::atomic<unsigned> samples{};
         if (samples.fetch_add(1, std::memory_order_relaxed) < 128) {
             auto* source = resource.sharps[0].dwords[0].TryInst();
             auto* off = source && source->NumArgs() >= 2 ? source->Arg(1).TryInst() : nullptr;
-            std::fprintf(stderr, "GOW2018 table: hash=%#llx count=%u ptr=%u offset=%u stride=%u buffer=%d write=%d srcOp=%u exprOp=%u\n",
-                (unsigned long long)info.pgm_hash, unsigned(t.count), unsigned(t.pointer),
+            std::fprintf(stderr, "GOW2018 table: hash=%#llx count=%u ptr=%u offset=%u stride=%u buffer=%d write=%d srcOp=%u exprOp=%u result=%s\n",
+                (unsigned long long)info.pgm_hash, unsigned(image_res.table.count), unsigned(t.pointer),
                 t.offset, unsigned(t.stride), int(t.buffer), int(is_written),
                 source ? unsigned(source->GetOpcode()) : 0u,
-                off ? unsigned(off->GetOpcode()) : 0u);
+                off ? unsigned(off->GetOpcode()) : 0u, result);
+            if (!image_res.table.count && source && source->NumArgs() >= 2) {
+                std::string path;
+                DescribeTableValue(source->Arg(1), path, 6);
+                std::fprintf(stderr, "GOW2018 rejected: hash=%#llx reason=%s offset=%s\n",
+                             (unsigned long long)info.pgm_hash, result, path.c_str());
+            }
         }
     }
     auto image = image_res.GetSharp(info);
@@ -1127,8 +1176,9 @@ void ResourcePatchingPass(Shader::Info& info, const ResourceDiscoveryList& resou
     // ReadConstBuffer handles are replaced during pass 1. Decode tables first.
     std::vector<TableMatch> tables;
     if (EmulatorSettings.gow_image_tables) {
+        SrtGvnTable values;
         for (const auto& usage : resources) {
-            if (IsImageInstruction(*usage.user)) tables.push_back(MatchSharpTable(usage.sharps[0]));
+            if (IsImageInstruction(*usage.user)) tables.push_back(MatchSharpTable(usage.sharps[0], values));
         }
     }
     size_t table_index = 0;

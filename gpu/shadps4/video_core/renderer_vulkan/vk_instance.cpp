@@ -5,6 +5,7 @@
 #include <boost/container/static_vector.hpp>
 #include <fmt/format.h>
 #include <cstdio>
+#include <algorithm>
 #include <fmt/ranges.h>
 
 #include "common/assert.h"
@@ -458,6 +459,17 @@ bool Instance::CreateDevice() {
     EmulatorSettings.gow_image_tables = EmulatorSettings.UseGowShaderTables() &&
         features.shaderSampledImageArrayDynamicIndexing &&
         vk12_features.shaderSampledImageArrayNonUniformIndexing;
+    // A compute pipeline has a single stage. Reserve space for all ordinary
+    // images and the SSBO/sampler budget before expanding any table.
+    const auto& lim = properties.limits;
+    const auto resources = lim.maxPerStageResources > 56u ? lim.maxPerStageResources - 56u : 0u;
+    const u32 available = std::min({lim.maxPerStageDescriptorSampledImages,
+                                    lim.maxDescriptorSetSampledImages, resources});
+    EmulatorSettings.gow_compute_tables = available > 64u ?
+        std::min(8u, (available - 64u) / 31u) : 0u;
+    std::fprintf(stderr, "GOW2018 tables: computeLimit=%u stage=%u set=%u resources=%u\n",
+                 EmulatorSettings.gow_compute_tables, lim.maxPerStageDescriptorSampledImages,
+                 lim.maxDescriptorSetSampledImages, lim.maxPerStageResources);
     std::fprintf(stderr, "GOW2018 tables: enabled=%d dynamic=%d nonuniform=%d entries=32\n",
         int(EmulatorSettings.gow_image_tables), int(features.shaderSampledImageArrayDynamicIndexing),
         int(vk12_features.shaderSampledImageArrayNonUniformIndexing));

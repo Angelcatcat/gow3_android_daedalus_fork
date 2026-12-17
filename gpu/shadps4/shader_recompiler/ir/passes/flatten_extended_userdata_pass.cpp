@@ -375,6 +375,9 @@ void Info::RefreshGowTable(const ImageResource& image) {
         for (unsigned k = 0; k < 8; ++k) words[k] &= ~image.sharp_fetch.clear_masks[k];
         std::memcpy(&desc, words, 32);
         if (!desc || !desc.Valid() || desc.Address() >= (1ULL << 40) ||
+            // A 32-byte window after the table can be arbitrary data. Reject
+            // descriptors whose aligned row pitch cannot contain their width.
+            ((u32(desc.pitch) & ~7u) + 8u <= u32(desc.width)) ||
             !desc.data_format || desc.base_level > desc.last_level ||
             desc.base_array > desc.last_array ||
             Core::Memory::Instance()->ClampRangeSize(desc.Address(), 1) == 0 ||

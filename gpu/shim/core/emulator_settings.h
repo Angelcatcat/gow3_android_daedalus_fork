@@ -61,6 +61,7 @@ public:
         return enabled;
     }
     bool gow_image_tables = false;
+    u32 gow_compute_tables = 0;
     bool gow_dma = false;
     bool IsDirectMemoryAccessEnabled() const { return gow_dma; }
     bool IsDumpShaders() { static const auto value = Flag("GOW3_DUMP_SHADERS", false); return value; }

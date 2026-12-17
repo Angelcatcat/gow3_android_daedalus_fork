@@ -289,7 +289,7 @@ void RunSrtProgram(const u32* code, const u32* user_data, u32* flat) {
             const u32 offset = (op == OpPushImm ? code[pc++] : values[--count]) << 2;
             const u64 next = ReadSrtWord<u64>(pointer, offset);
             stack[depth++] = pointer;
-            pointer = reinterpret_cast<const u8*>(next & 0xFFFFFFFFFFFFull);
+            pointer = reinterpret_cast<const u8*>(next & 0xFFFFFFFFFFull);
             break;
         }
         case OpPop:
@@ -381,6 +381,9 @@ void Info::RefreshGowTable(const ImageResource& image) {
         std::memcpy(words, reinterpret_cast<const void*>(base + off), 32);
         for (unsigned k = 0; k < 8; ++k) words[k] &= ~image.sharp_fetch.clear_masks[k];
         std::memcpy(&desc, words, 32);
+        const auto reserved = [](u32 x) { return x == 2 || x == 3; };
+        if (reserved(desc.dst_sel_x) || reserved(desc.dst_sel_y) ||
+            reserved(desc.dst_sel_z) || reserved(desc.dst_sel_w)) continue;
         if (!desc || !desc.Valid() || desc.Address() >= (1ULL << 40) ||
             // A 32-byte window after the table can be arbitrary data. Reject
             // descriptors whose aligned row pitch cannot contain their width.

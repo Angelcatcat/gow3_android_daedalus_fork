@@ -7,6 +7,8 @@
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 
 #include <magic_enum/magic_enum.hpp>
+#include <atomic>
+#include <cstdio>
 
 #define INVALID_NUMBER_FORMAT_COMBO                                                                \
     LOG_ERROR(Render_Vulkan, "Unsupported number type {} for format {}", number_type, format);
@@ -425,7 +427,11 @@ vk::ComponentSwizzle ComponentSwizzle(AmdGpu::CompSwizzle comp_swizzle) {
     case AmdGpu::CompSwizzle::Alpha:
         return vk::ComponentSwizzle::eA;
     default:
-        UNREACHABLE();
+        // Values 2 and 3 are reserved. Never abort the renderer on a bad guest channel.
+        static std::atomic<unsigned> reports{};
+        if (reports.fetch_add(1, std::memory_order_relaxed)<12)
+            std::fprintf(stderr,"GOW2018 swizzle: reserved=%u fallback=zero\n",unsigned(comp_swizzle));
+        return vk::ComponentSwizzle::eZero;
     }
 }
 

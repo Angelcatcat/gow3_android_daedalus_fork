@@ -74,6 +74,7 @@ public final class GameActivity extends Activity {
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
+        Diagnostics.recoverCapture(this);
         Diagnostics.record(this,"Game activity created");
         FILES=getFilesDir().getAbsolutePath();
         ROOT=FILES+"/rootfs"; BASE=FILES+"/gow3port";
@@ -511,6 +512,7 @@ public final class GameActivity extends Activity {
         env.put("PATH",ROOT+"/usr/bin:"+ROOT+"/bin:/system/bin");
         env.put("HOME",FILES+"/home/gow3port"); env.put("LANG","C.UTF-8");
         env.put("TMPDIR",ROOT+"/tmp"); env.put("XDG_RUNTIME_DIR",ROOT+"/tmp");
+        env.put("GOW2018_CAPTURE_DIR",new File(Diagnostics.directory(this),"gpu-capture").getAbsolutePath());
         env.put("FXD_FILES",FILES); env.put("FXD_ROOT",ROOT); env.put("GOW3_ANDROID_INPUT","1");
         env.put("GOW3_LANGUAGE", UiText.gameLanguage(this));
         if (gameDir!=null) env.put("GOW3_GAME_DIR",gameDir);
@@ -639,7 +641,7 @@ public final class GameActivity extends Activity {
             captureNotice(pt?"Uma captura por execução. Exporte os logs.":"One capture per launch. Export logs.");
             return;
         }
-        File dir=new File(BASE,"logs/gpu-capture");
+        File dir=new File(Diagnostics.directory(this),"gpu-capture");
         try {
             if (!dir.isDirectory() && !dir.mkdirs()) throw new java.io.IOException();
             File[] previous=dir.listFiles();
@@ -660,6 +662,7 @@ public final class GameActivity extends Activity {
                     if (result.length()>0) {
                         String[] grids=dir.list((folder,name)->name.endsWith(".raw"));
                         int n=grids==null?0:grids.length;
+                        Diagnostics.record(GameActivity.this,"GPU capture export root grids="+n);
                         captureNotice(pt?"Captura concluída · "+n+" amostras. Exporte os logs.":
                             "Capture complete · "+n+" samples. Export logs.");
                     } else if (++checks<60) main.postDelayed(this,500);

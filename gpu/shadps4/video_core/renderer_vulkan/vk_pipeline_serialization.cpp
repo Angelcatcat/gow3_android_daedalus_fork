@@ -35,7 +35,7 @@ namespace Serialization {
 /* You should increment versions below once corresponding serialization scheme is changed. */
 // Cached SPIR-V and descriptor layouts depend on the active Vulkan paths.
 static u32 GowShaderVersion() {
-    return (EmulatorSettings.gow_image_tables ? 84u + 4u * EmulatorSettings.gow_compute_tables : 80u) +
+    return (EmulatorSettings.gow_image_tables ? 124u + 4u * EmulatorSettings.gow_compute_tables : 120u) +
            u32(EmulatorSettings.IsDirectMemoryAccessEnabled()) +
            2u * u32(Shader::gow_r64_image_atomics);
 }

@@ -43,6 +43,7 @@ struct Probe17 {
     std::string dir;
     u64 start{}, polled{}, lastTarget{}, lastShader{};
     u32 input{}, event{}, count{}, compute{}, geometry{}, display{};
+    u64 probeShader{};
     bool done{};
     void Poll(Scheduler& scheduler) {
         if (done) return;
@@ -136,16 +137,34 @@ struct Probe17 {
         std::fprintf(trace,"  grid %s %s addr=%llx %ux%u format=%s bpp=%u\n",name.c_str(),label,
             (unsigned long long)im.info.guest_address,w,h,vk::to_string(fmt).c_str(),bpp);
         std::fflush(trace);
+        const auto eventId=event;
+        const auto shaderId=probeShader;
+        const auto addr=im.info.guest_address;
         scheduler.DeferPriorityOperation([=,file=dir+"/"+name] {
             if (vmaInvalidateAllocation(alloc,mem,0,VK_WHOLE_SIZE)==VK_SUCCESS) {
                 std::array<unsigned char,96*54*8> grid;
                 for (u32 y=0;y<54;++y) for(u32 x=0;x<96;++x)
                     std::memcpy(grid.data()+(y*96+x)*bpp,
                         static_cast<unsigned char*>(mapped.pMappedData)+(y*w+(2*x+1)*w/192)*bpp,bpp);
+                bool saved=false;
                 if (auto* f=std::fopen(file.c_str(),"wb")) {
-                    std::fwrite(grid.data(),bpp,96*54,f);
-                    std::fclose(f);
+                    const auto written=std::fwrite(grid.data(),bpp,96*54,f);
+                    saved=std::fclose(f)==0 && written==96*54;
                 }
+                // Independent small backup in android-game.log if a ZIP is interrupted.
+                constexpr char hex[]="0123456789abcdef";
+                char sample[8*5*8*2+1]{};
+                unsigned j=0;
+                for (unsigned y=0;y<5;++y) for (unsigned x=0;x<8;++x) {
+                    const unsigned offset=((y*11+4)*96+x*12+6)*bpp;
+                    for (unsigned k=0;k<bpp;++k) {
+                        const auto b=grid[offset+k];
+                        sample[j++]=hex[b>>4]; sample[j++]=hex[b&15];
+                    }
+                }
+                std::fprintf(stderr,"GOW2018 grid: event=%u shader=%llx %s %s addr=%llx format=%s saved=%d grid8x5=%s\n",
+                    eventId,(unsigned long long)shaderId,name.c_str(),label,(unsigned long long)addr,
+                    vk::to_string(fmt).c_str(),int(saved),sample);
             }
             vmaDestroyBuffer(alloc,buf,mem);
         });
@@ -161,6 +180,7 @@ void Rasterizer::ProbePass(const Pipeline* pipeline, bool indirect, bool before)
     const auto* stage=cs ? &pipeline->GetStage(Shader::SwStage::Compute)
                          : pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
     const u64 shader=stage ? stage->pgm_hash : 0;
+    p.probeShader=shader;
     const auto& regs=Regs();
     const bool blend=!cs && regs.blend_control[0].enable;
     const bool quad=!cs && !indirect && regs.num_indices<=6;

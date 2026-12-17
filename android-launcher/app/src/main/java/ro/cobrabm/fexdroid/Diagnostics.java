@@ -23,9 +23,22 @@ public final class Diagnostics {
             }
         } catch (Exception ex) { android.util.Log.e("GOW2018","log",ex); }
     }
+    // R17 placed GPU files in the replaceable runtime instead of the ZIP root.
+    // Move the directory atomically before the runtime upgrade. Keep it distinct
+    // from the new capture, so collecting the same scene preserves both sets.
+    public static synchronized void recoverCapture(Context context) {
+        File src = new File(context.getFilesDir(),"gow3port/logs/gpu-capture");
+        if (!new File(src,"passes.txt").isFile()) return;
+        File dest = new File(directory(context),"gpu-capture-r17");
+        if (!dest.exists()) {
+            boolean ok = src.renameTo(dest);
+            record(context,"R17 GPU capture recovery="+ok);
+        }
+    }
     public static void start(Context context) {
+        recoverCapture(context);
         Context c=context.getApplicationContext();
-        record(c,"GOW 2018 · 0.1.0-r17  Android "+Build.VERSION.SDK_INT+" "+Build.MANUFACTURER+" "+Build.MODEL);
+        record(c,"GOW 2018 · 0.1.0-r18  Android "+Build.VERSION.SDK_INT+" "+Build.MANUFACTURER+" "+Build.MODEL);
         try {
             File old=new File(c.getFilesDir(),"gow3port/logs/android-game.log");
             File saved=new File(directory(c),"first-build.log");

@@ -76,6 +76,7 @@ internal object LogArchive {
                     }
                 }
                 (line.startsWith("GOW2018 bind:") || line.startsWith("GOW2018 table:") || line.startsWith("GOW2018 tables:") || line.startsWith("GOW2018 rejected:")) && samples.size < 640 -> samples.add(line.take(300))
+                line.startsWith("GOW2018 capture:") || line.startsWith("GOW2018 swizzle:") ||
                 line.startsWith("GOW2018: PRT guard") || line.startsWith("GOW2018: sparse map rejected") ||
                 line.startsWith("GOW2018: batch failure") || line.startsWith("GOW2018: sparse mapping") ||
                 line.startsWith("Exit ") || line.startsWith("GOW2018 window:") || line.startsWith("Frame stats:") ||
@@ -109,6 +110,18 @@ internal object LogArchive {
             if (summary != null && !File(logs, "graphics-summary.txt").exists()) {
                 zip.putNextEntry(ZipEntry("logs/graphics-summary.txt"))
                 zip.write(summary)
+                zip.closeEntry()
+            }
+            val inventory = listOf("gpu-capture-r17", "gpu-capture").mapNotNull { name ->
+                val dir = File(logs, name)
+                if (!dir.isDirectory) return@mapNotNull null
+                val grids = dir.listFiles()?.count { it.name.endsWith(".raw") && it.length() > 0 } ?: 0
+                val complete = File(dir, "complete.txt").takeIf { it.isFile }?.readText()?.trim() ?: "pending"
+                "$name raw=$grids $complete traceBytes=${File(dir, "passes.txt").length()}"
+            }
+            if (inventory.isNotEmpty()) {
+                zip.putNextEntry(ZipEntry("logs/capture-inventory.txt"))
+                zip.write(inventory.joinToString("\n").toByteArray())
                 zip.closeEntry()
             }
             logs.walkTopDown().forEach { file ->

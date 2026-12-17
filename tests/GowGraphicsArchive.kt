@@ -29,6 +29,10 @@ fun main(args: Array<String>) {
     }
     val capture = File(logs, "gpu-capture").apply { mkdirs() }
     File(capture, "1.raw").writeBytes(byteArrayOf(1, 2, 3))
+    val legacy = File(logs, "gpu-capture-r17").apply { mkdirs() }
+    File(legacy, "passes.txt").writeText("trace")
+    File(legacy, "complete.txt").writeText("grids=51")
+    repeat(51) { File(legacy, "${it+1}.raw").writeBytes(ByteArray(96*54*4)) }
     log.writeText("GOW2018 profile: turnip=1\nGOW2018: PRT guard base=0x2100000000\n" +
         "GOW2018: batch failure 0/1 address=0x5918800000\nHost fault (signal 11)\nExit 139\n")
     LogArchive.pack(logs, zip)
@@ -36,6 +40,9 @@ fun main(args: Array<String>) {
         val summary = z.getInputStream(z.getEntry("logs/graphics-summary.txt")).bufferedReader().readText()
         check(summary.contains("Host fault") && summary.contains("0x5918800000"))
         check(z.getEntry("logs/gpu-capture/1.raw").size == 3L)
+        check(z.getEntry("logs/gpu-capture-r17/51.raw").size == 20736L)
+        val inventory = z.getInputStream(z.getEntry("logs/capture-inventory.txt")).bufferedReader().readText()
+        check(inventory.contains("gpu-capture-r17 raw=51 grids=51") && inventory.contains("gpu-capture raw=1"))
     }
     println("PASS: graphics summary and full raw log")
 }

@@ -66,7 +66,7 @@ inline std::vector<std::uint32_t> Compile(std::span<const std::uint32_t> program
                 if (depth == MaxDepth) return {};
                 emit(0xf90003e2u | (depth++ << 10));
                 emit(zero ? 0xd2800002u : 0xf8646842u);
-                if (!zero) emit(0xd340bc42u); // mask guest pointer to 48 bits
+                if (!zero) emit(0xd3409c42u); // UBFM x2,x2,#0,#39: strip descriptor flags above the guest VA
             } else {
                 emit(zero ? 0x52800003u : 0xb8646843u);
                 const U32 offset = next();

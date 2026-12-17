@@ -100,16 +100,23 @@ int main() {
     assert(runtime_fault_recover == &previous);
     assert(std::memcmp(SrtProgramCode(&stored), stored.words.data(), stored.words.size()*4) == 0);
     // A transient inaccessible descriptor must not poison the next draw.
-    auto* page = static_cast<u32*>(mmap(nullptr,4096,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0));
-    assert(page != MAP_FAILED);
-    std::memcpy(data,&page,sizeof(page));
-    const u32 retry[]{SrtMagic,OpPushImm,0,OpCopyImm,0,16,OpPop,OpCopyImm,4,17,OpEnd};
+    // Reproduce the R17 packed pointer and the actual eight failed reads.
+    void* want = reinterpret_cast<void*>(0x1063ad5000ULL);
+    auto* page = static_cast<u32*>(mmap(want,4096,PROT_NONE,
+        MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE,-1,0));
+    assert(page == want);
+    const u64 tagged=0x701063ad55a0ULL;
+    std::memcpy(data,&tagged,sizeof(tagged));
+    const u32 retry[]{SrtMagic,OpPushImm,0,OpCopyImm,3,16,OpPop,OpCopyImm,4,17,OpEnd};
     RunSrtProgram(retry,data,flat);
     assert(flat[16]==0 && flat[17]==33 && runtime_fault_recover==&previous);
     assert(mprotect(page,4096,PROT_READ|PROT_WRITE)==0);
-    *page=77;
-    RunSrtProgram(retry,data,flat);
-    assert(flat[16]==77 && flat[17]==33 && runtime_fault_recover==&previous);
+    for (u32 i=0; i<8; ++i) {
+        const u32 read[]{SrtMagic,OpPushImm,0,OpCopyImm,3+8*i,16,OpPop,OpCopyImm,4,17,OpEnd};
+        page[0x5a0/4+3+8*i]=77+i;
+        RunSrtProgram(read,data,flat);
+        assert(flat[16]==77+i && flat[17]==33 && runtime_fault_recover==&previous);
+    }
     assert(GowGraphicsLog::srtFault==1);
     assert(munmap(page,4096)==0);
     // Re-register the existing bytecode cache without executing ARM64 instructions on x86.
@@ -194,10 +201,10 @@ int main() {
             self.assertEqual(run([8, 0xfffffffa, 17, 5, 42], userdata=list(range(256)))[42], 5)
             self.assertEqual(run([8, 0xabcdef01, 8, 8, 8, 12, 20, 8, 255, 14, 5, 43],
                                  userdata=list(range(256)))[43], 0xef)
-            # Nested pointers, 48-bit masking, dynamic offsets and both flat-data loads.
+            # Nested pointers, 40-bit masking, dynamic offsets and both flat-data loads.
             user = [0] * 256
-            user[0], user[1] = 0x21000, 0xabcd0000
-            memory = {0x21000: struct.pack('<4I', 99, 0x22000, 0, 77),
+            user[0], user[1] = 0x21000, 0xabcd7000
+            memory = {0x21000: struct.pack('<4I', 99, 0x22000, 0x7000, 77),
                       0x22000: struct.pack('<2I', 123, 456)}
             flat = [0] * 256
             flat[2] = 1

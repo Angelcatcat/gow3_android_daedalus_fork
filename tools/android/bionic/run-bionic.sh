@@ -56,7 +56,7 @@ echo "GOW2018 profile: turnip=$use_tu shaderTables=$GOW2018_SHADER_TABLES readba
 export GOW3_DIRECT_MEMORY_ACCESS="$(setting gow2018_dma)"
 export GOW3_DIRECT_MEMORY_ACCESS="${GOW3_DIRECT_MEMORY_ACCESS:-1}"
 export GOW3_COPY_GPU_BUFFERS=1
-export GOW2018_CAPTURE_DIR="$base/logs/gpu-capture"
+export GOW2018_CAPTURE_DIR="${GOW2018_CAPTURE_DIR:-$files/diagnostics/logs/gpu-capture}"
 rm -f "$GOW2018_CAPTURE_DIR/request"
 probe="$runtime/bin/gow3-probe"
 case ${1:-game} in vulkan) exec "$probe" --vulkan-only ;; esac

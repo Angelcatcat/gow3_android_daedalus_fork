@@ -171,7 +171,7 @@ private:
         case CompSwizzle::Alpha:
             return data[3];
         default:
-            UNREACHABLE();
+            return T(0); // Match the Vulkan fallback for reserved channel codes.
         }
     }
 

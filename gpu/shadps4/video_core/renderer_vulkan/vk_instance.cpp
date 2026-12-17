@@ -455,6 +455,12 @@ bool Instance::CreateDevice() {
     const auto vk11_features = feature_chain.get<vk::PhysicalDeviceVulkan11Features>();
     vk12_features = feature_chain.get<vk::PhysicalDeviceVulkan12Features>();
     vk13_features = feature_chain.get<vk::PhysicalDeviceVulkan13Features>();
+    EmulatorSettings.gow_image_tables = EmulatorSettings.UseGowShaderTables() &&
+        features.shaderSampledImageArrayDynamicIndexing &&
+        vk12_features.shaderSampledImageArrayNonUniformIndexing;
+    std::fprintf(stderr, "GOW2018 tables: enabled=%d dynamic=%d nonuniform=%d entries=32\n",
+        int(EmulatorSettings.gow_image_tables), int(features.shaderSampledImageArrayDynamicIndexing),
+        int(vk12_features.shaderSampledImageArrayNonUniformIndexing));
     EmulatorSettings.gow_dma = EmulatorSettingsImpl::Flag("GOW3_DIRECT_MEMORY_ACCESS", false) &&
         features.shaderInt64 && vk12_features.bufferDeviceAddress &&
         features.vertexPipelineStoresAndAtomics && features.fragmentStoresAndAtomics;
@@ -507,6 +513,7 @@ bool Instance::CreateDevice() {
                 // gow3: required by the FSR 3 accumulate shaders (vk_temporal_upscaler).
                 .shaderStorageImageWriteWithoutFormat =
                     features.shaderStorageImageWriteWithoutFormat,
+                .shaderSampledImageArrayDynamicIndexing = features.shaderSampledImageArrayDynamicIndexing,
                 .shaderClipDistance = features.shaderClipDistance,
                 .shaderFloat64 = features.shaderFloat64,
                 .shaderInt64 = features.shaderInt64,
@@ -527,6 +534,7 @@ bool Instance::CreateDevice() {
             .shaderSharedInt64Atomics = vk12_features.shaderSharedInt64Atomics,
             .shaderFloat16 = vk12_features.shaderFloat16,
             .shaderInt8 = vk12_features.shaderInt8,
+            .shaderSampledImageArrayNonUniformIndexing = vk12_features.shaderSampledImageArrayNonUniformIndexing,
             .scalarBlockLayout = vk12_features.scalarBlockLayout,
             .uniformBufferStandardLayout = vk12_features.uniformBufferStandardLayout,
             .separateDepthStencilLayouts = vk12_features.separateDepthStencilLayouts,

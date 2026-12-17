@@ -75,7 +75,7 @@ internal object LogArchive {
                         if (missed > 0 && samples.size < 320) samples.add(line.take(300))
                     }
                 }
-                (line.startsWith("GOW2018 bind:") || line.startsWith("GOW2018 GPU: dynamic shader constants")) && samples.size < 320 -> samples.add(line.take(300))
+                (line.startsWith("GOW2018 bind:") || line.startsWith("GOW2018 table:") || line.startsWith("GOW2018 tables:")) && samples.size < 320 -> samples.add(line.take(300))
                 line.startsWith("GOW2018 window:") || line.startsWith("Frame stats:") ||
                 line.startsWith("Guest fault") || line.startsWith("STOP:") -> {
                     if (windows.size == 80) windows.removeFirst()

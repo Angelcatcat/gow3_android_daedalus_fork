@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <limits>
+#include <atomic>
+#include <cstdio>
+#include <vector>
+#include "core/emulator_settings.h"
 #include "shader_recompiler/info.h"
 #include "shader_recompiler/ir/basic_block.h"
 #include "shader_recompiler/ir/breadth_first_search.h"
@@ -114,7 +118,8 @@ public:
 
     u32 Add(const ImageResource& desc) {
         const u32 index{Add(image_resources, desc, [&desc](const auto& existing) {
-            return desc.sharp_fetch == existing.sharp_fetch && desc.is_array == existing.is_array &&
+            return desc.table == existing.table &&
+                   desc.sharp_fetch == existing.sharp_fetch && desc.is_array == existing.is_array &&
                    desc.mip_fallback_mode == existing.mip_fallback_mode &&
                    desc.constant_mip_index == existing.constant_mip_index &&
                    desc.post_op == existing.post_op &&
@@ -217,7 +222,115 @@ void PatchBufferSharp(const ResourceDiscovery& resource, Info& info, Descriptors
     inst.SetArg(0, ir.Imm32(buffer_binding));
 }
 
-void PatchImageSharp(const ResourceDiscovery& resource, Info& info, Descriptors& descriptors,
+struct TableMatch {
+    GowImageTable layout{};
+    IR::Value index{};
+};
+
+static bool SplitTableOffset(IR::Value value, IR::Value& index, u32& offset, u32& stride) {
+    // SMRD addresses are byte expressions converted to words, followed by the
+    // component's word offset. Accept also the folded word-stride form.
+    u64 bytes = 0;
+    unsigned scale = 4;
+    for (unsigned level = 0; level < 16; ++level) {
+        auto* op = value.TryInst();
+        if (!op || op->NumArgs() != 2) return false;
+        auto a = op->Arg(0), b = op->Arg(1);
+        if (op->GetOpcode() == IR::Opcode::ShiftRightLogical32 &&
+            scale == 4 && b.IsImmediate() && b.U32() == 2) {
+            scale = 1;
+            value = a;
+            continue;
+        }
+        if (op->GetOpcode() == IR::Opcode::IAdd32 || op->GetOpcode() == IR::Opcode::IMul32) {
+            if (a.IsImmediate()) std::swap(a, b);
+            if (!b.IsImmediate() || a.IsImmediate()) return false;
+            if (op->GetOpcode() == IR::Opcode::IAdd32) {
+                bytes += u64(b.U32()) * scale;
+                value = a;
+                continue;
+            }
+            if (b.U32() > 65535) return false;
+            stride = b.U32() * scale;
+        } else if (op->GetOpcode() == IR::Opcode::ShiftLeftLogical32 &&
+                   b.IsImmediate() && b.U32() < 16) {
+            stride = scale << b.U32();
+        } else {
+            return false;
+        }
+        if (a.IsImmediate() || bytes > 0xffffffdfu || (bytes & 3) ||
+            stride < 32 || stride > 65535 || (stride & 3)) return false;
+        index = a;
+        offset = static_cast<u32>(bytes);
+        return true;
+    }
+    return false;
+}
+
+static TableMatch MatchSharpTable(const SharpReference& sharp) {
+    TableMatch result{};
+    if (sharp.num_dwords != 8) return {};
+    for (u32 n = 0; n < 8; ++n) {
+        auto* load = sharp.dwords[n].TryInst();
+        if (!load) return {};
+        const bool buffer = load->GetOpcode() == IR::Opcode::ReadConstBuffer;
+        if (!buffer && load->GetOpcode() != IR::Opcode::ReadConst) return {};
+        auto* base = load->Arg(0).TryInst();
+        const u32 width = buffer ? 4 : 2;
+        if (!base || base->NumArgs() != width) return {};
+        u32 pointer = 0;
+        for (u32 k = 0; k < width; ++k) {
+            auto* part = base->Arg(k).TryInst();
+            if (!part) return {};
+            u32 pos{};
+            if (part->GetOpcode() == IR::Opcode::GetUserData) {
+                pos = static_cast<u32>(part->Arg(0).ScalarReg());
+                if (pos >= NUM_USER_DATA_REGS) return {};
+            } else if (part->GetOpcode() == IR::Opcode::ReadConst) {
+                pos = part->Flags<u16>();
+                if (!pos) return {};
+            } else return {};
+            if (!k) pointer = pos;
+            if (pos != pointer + k) return {};
+        }
+        IR::Value index;
+        u32 offset{}, stride{};
+        if (!SplitTableOffset(load->Arg(1), index, offset, stride)) return {};
+        if (!n) {
+            result.layout = {offset, static_cast<u16>(stride), static_cast<u16>(pointer),
+                             0, 32, buffer};
+            result.index = index;
+        } else if (index != result.index || offset != result.layout.offset + 4*n ||
+                   pointer != result.layout.pointer || buffer != result.layout.buffer ||
+                   stride != result.layout.stride) return {};
+    }
+    return result;
+}
+
+static void PrepareImageTable(Info& info, ImageResource& image, const TableMatch& match) {
+    auto layout = match.layout;
+    if (!layout.count || image.is_written || image.is_r128 ||
+        layout.pointer + (layout.buffer ? 4u : 2u) > info.srt_info.flattened_bufsize_dw) return;
+    u32 tables = 0;
+    for (const auto& other : info.images) {
+        if (!other.table.count) continue;
+        ++tables;
+        layout.flat = other.table.flat;
+        if (layout == other.table && image.sharp_fetch.clear_masks == other.sharp_fetch.clear_masks) {
+            image.table = layout;
+            return;
+        }
+    }
+    // Bound both speculative reads and the per-stage descriptor budget.
+    if (tables >= 2 || info.srt_info.flattened_bufsize_dw > 0xffffu - 256) return;
+    layout.flat = static_cast<u16>(info.srt_info.flattened_bufsize_dw);
+    info.srt_info.flattened_bufsize_dw += 8u * layout.count;
+    info.flattened_ud_buf.resize(info.srt_info.flattened_bufsize_dw);
+    image.table = layout;
+    info.RefreshGowTable(image);
+}
+
+void PatchImageSharp(const TableMatch& match, const ResourceDiscovery& resource, Info& info, Descriptors& descriptors,
                      const Profile& profile) {
     IR::Inst& inst = *resource.user;
 
@@ -252,6 +365,22 @@ void PatchImageSharp(const ResourceDiscovery& resource, Info& info, Descriptors&
                                 : 0u,
     };
 
+    bool missing = true;
+    for (const auto loc : image_res.sharp_fetch.offsets) missing &= loc == UNKNOWN_LOCATION;
+    if (missing && EmulatorSettings.gow_image_tables) {
+        PrepareImageTable(info, image_res, match);
+        const auto& t = image_res.table;
+        static std::atomic<unsigned> samples{};
+        if (samples.fetch_add(1, std::memory_order_relaxed) < 128) {
+            auto* source = resource.sharps[0].dwords[0].TryInst();
+            auto* off = source && source->NumArgs() >= 2 ? source->Arg(1).TryInst() : nullptr;
+            std::fprintf(stderr, "GOW2018 table: hash=%#llx count=%u ptr=%u offset=%u stride=%u buffer=%d write=%d srcOp=%u exprOp=%u\n",
+                (unsigned long long)info.pgm_hash, unsigned(t.count), unsigned(t.pointer),
+                t.offset, unsigned(t.stride), int(t.buffer), int(is_written),
+                source ? unsigned(source->GetOpcode()) : 0u,
+                off ? unsigned(off->GetOpcode()) : 0u);
+        }
+    }
     auto image = image_res.GetSharp(info);
     ASSERT(image.GetType() != AmdGpu::ImageType::Invalid);
 
@@ -321,6 +450,14 @@ void PatchImageSharp(const ResourceDiscovery& resource, Info& info, Descriptors&
     }
 
     u32 image_binding = descriptors.Add(image_res);
+    if (image_res.table.count) {
+        auto* block = inst.GetParent();
+        const auto at = IR::Block::InstructionList::s_iterator_to(inst);
+        IR::IREmitter emit{*block, at};
+        const auto index = emit.UMin(IR::U32{match.index}, emit.Imm32(image_res.table.count - 1u));
+        block->PrependNewInst(at, IR::Opcode::SetImageTableIndex,
+                              {emit.Imm32(image_binding), index});
+    }
 
     IR::IREmitter ir{*inst.GetParent(), IR::Block::InstructionList::s_iterator_to(inst)};
 
@@ -987,13 +1124,22 @@ void ResourcePatchingPass(Shader::Info& info, const ResourceDiscoveryList& resou
                           const Profile& profile) {
     // Iterate over discovered resources and patch them after finding the sharp.
     // Pass 1: Track resource sharps
+    // ReadConstBuffer handles are replaced during pass 1. Decode tables first.
+    std::vector<TableMatch> tables;
+    if (EmulatorSettings.gow_image_tables) {
+        for (const auto& usage : resources) {
+            if (IsImageInstruction(*usage.user)) tables.push_back(MatchSharpTable(usage.sharps[0]));
+        }
+    }
+    size_t table_index = 0;
     Descriptors descriptors{info};
     for (const auto& usage : resources) {
         IR::Inst& inst = *usage.user;
         if (IsBufferInstruction(inst)) {
             PatchBufferSharp(usage, info, descriptors, profile);
         } else if (IsImageInstruction(inst)) {
-            PatchImageSharp(usage, info, descriptors, profile);
+            PatchImageSharp(tables.empty() ? TableMatch{} : tables[table_index++],
+                            usage, info, descriptors, profile);
         }
     }
 

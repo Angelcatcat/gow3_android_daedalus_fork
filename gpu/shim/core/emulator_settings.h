@@ -60,6 +60,7 @@ public:
         static const bool enabled = Flag("GOW2018_SHADER_TABLES", false);
         return enabled;
     }
+    bool gow_image_tables = false;
     bool gow_dma = false;
     bool IsDirectMemoryAccessEnabled() const { return gow_dma; }
     bool IsDumpShaders() { static const auto value = Flag("GOW3_DUMP_SHADERS", false); return value; }

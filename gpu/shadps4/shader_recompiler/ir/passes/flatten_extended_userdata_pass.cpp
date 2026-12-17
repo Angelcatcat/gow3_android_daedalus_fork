@@ -30,6 +30,7 @@
 #include "common/path_util.h"
 #include "common/signal_context.h"
 #include "core/emulator_settings.h"
+#include "core/memory.h"
 #include "core/signals.h"
 #include "shader_recompiler/info.h"
 #include "shader_recompiler/ir/ir_emitter.h"
@@ -339,6 +340,53 @@ void RunSrtProgram(const u32* program, const u32* user_data, u32* flat) {
 } // namespace Shader
 
 #endif
+
+namespace Shader {
+void Info::RefreshGowTable(const ImageResource& image) {
+#ifndef ARCH_X86_64
+    const auto& t = image.table;
+    auto& flat = flattened_ud_buf;
+    const size_t end = size_t(t.flat) + 8u * t.count;
+    if (!t.count || end > flat.size() || t.pointer + (t.buffer ? 4u : 2u) > t.flat) return;
+    auto* out = flat.data() + t.flat;
+    std::memset(out, 0, t.count * 32u);
+    u64 raw{};
+    std::memcpy(&raw, flat.data() + t.pointer, sizeof(raw));
+    const u64 base = raw & 0xffffffffffULL;
+    if (!base || (base & 3) || t.stride < 32) return;
+    const u64 step = (raw >> 48) & 0x3fff;
+    const u64 limit = t.buffer ? (step ? step : 1) * flat[t.pointer+2] : (1ULL << 40) - base;
+    // Reading a table is speculative. A bad page must not unwind the draw worker.
+    sigjmp_buf* const prior = runtime_fault_recover;
+    sigjmp_buf guard;
+    if (sigsetjmp(guard, 0)) {
+        runtime_fault_recover = prior;
+        return;
+    }
+    runtime_fault_recover = &guard;
+    for (u32 n = 0; n < t.count; ++n) {
+        const u64 off = t.offset + u64(n) * t.stride;
+        if (off + 32 > limit || base + off + 32 > (1ULL << 40)) break;
+        if (Core::Memory::Instance()->ClampRangeSize(base + off, 32) < 32) break;
+        AmdGpu::Image desc{};
+        static_assert(sizeof(desc) == 32);
+        u32 words[8];
+        std::memcpy(words, reinterpret_cast<const void*>(base + off), 32);
+        for (unsigned k = 0; k < 8; ++k) words[k] &= ~image.sharp_fetch.clear_masks[k];
+        std::memcpy(&desc, words, 32);
+        if (!desc || !desc.Valid() || desc.Address() >= (1ULL << 40) ||
+            !desc.data_format || desc.base_level > desc.last_level ||
+            desc.base_array > desc.last_array ||
+            Core::Memory::Instance()->ClampRangeSize(desc.Address(), 1) == 0 ||
+            !magic_enum::enum_contains(desc.GetDataFmt()) ||
+            !magic_enum::enum_contains(desc.GetNumberFmt()) ||
+            AmdGpu::IsFmask(desc.GetDataFmt())) continue;
+        std::memcpy(out + 8*n, &desc, 32);
+    }
+    runtime_fault_recover = prior;
+#endif
+}
+} // namespace Shader
 
 namespace {
 using namespace Shader;

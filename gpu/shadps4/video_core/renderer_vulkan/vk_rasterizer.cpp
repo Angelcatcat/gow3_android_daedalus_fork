@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "video_core/gow_graphics_log.h"
+#include <bit>
 #include <xxhash.h>
 #include "video_core/renderer_vulkan/ui_composition.h"
 #include "gow3_toggles.h"
@@ -784,6 +785,12 @@ void Rasterizer::RunDrawPacket(void* context, const u8* data, u32 size) {
             }
             runtime_fault_recover = &recover;
             srt.walker_func(snapshot.user_data, flat.data());
+            // Table entries are snapshotted separately, outside the SRT walker.
+            for (const auto& image : snapshot.info->images) {
+                if (image.table.count && image.table.flat + 8u * image.table.count <= flat.size())
+                    std::memcpy(flat.data() + image.table.flat, snapshot.flat + image.table.flat,
+                                32u * image.table.count);
+            }
             runtime_fault_recover = nullptr;
             if (std::memcmp(flat.data(), snapshot.flat, snapshot.flat_size * sizeof(u32)) != 0) {
                 u32 first = 0, count = 0;
@@ -1518,7 +1525,7 @@ bool Rasterizer::HelperEligible(const Pipeline* pipeline) const {
         }
         // Mip arrays make the descriptor layout depend on the T#s.
         for (const auto& image : stage->images) {
-            if (image.mip_fallback_mode != Shader::MipStorageFallbackMode::None) {
+            if (image.table.count || image.mip_fallback_mode != Shader::MipStorageFallbackMode::None) {
                 return false;
             }
         }
@@ -2331,132 +2338,159 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
 
     for (u32 image_index = 0; image_index < stage.images.size(); ++image_index) {
         const auto& image_desc = stage.images[image_index];
-        const auto tsharp =
+        const auto representative =
             prepared ? prepared->image_sharps[image_index] : image_desc.GetSharp(stage);
-        // gow3: a hash lookup per texture per draw for a diagnostic only.
-        static const bool warn_meta = std::getenv("GOW3_WARN_META_TEXTURE") != nullptr;
-        if (warn_meta && texture_cache.IsMeta(tsharp.Address())) {
-            LOG_WARNING(Render_Vulkan, "Unexpected metadata read by a shader (texture)");
-        }
+        const u32 table_count = image_desc.table.count;
+        u32 valid_mask = 0;
+        for (u32 slot = 0; slot < (table_count ? table_count : 1u); ++slot) {
+            const auto tsharp = table_count ? image_desc.GetTableSharp(stage, slot) : representative;
+            if (table_count) {
+                // A descriptor array has one SPIR-V type. Preserve holes so the
+                // shader's original index still selects the correct entry.
+                if (!tsharp || !memory->IsValidGpuMapping(tsharp.Address(), 0) ||
+                    !IsKnownFormat(tsharp.GetDataFmt(), tsharp.GetNumberFmt()) ||
+                    tsharp.GetViewType(image_desc.is_array) != representative.GetViewType(image_desc.is_array) ||
+                    AmdGpu::IsInteger(tsharp.GetNumberFmt()) != AmdGpu::IsInteger(representative.GetNumberFmt()) ||
+                    tsharp.GetNumberConversion() != representative.GetNumberConversion() ||
+                    tsharp.IsCube() != representative.IsCube()) {
+                    auto& empty = image_desc_storage.emplace_back();
+                    image_bindings.emplace_back(VideoCore::ImageId{}, &empty);
+                    image_binding_entries.push_back(nullptr);
+                    binding_proxy_ok.push_back(false);
+                    continue;
+                }
+                valid_mask |= 1u << slot;
+            }
+            // gow3: a hash lookup per texture per draw for a diagnostic only.
+            static const bool warn_meta = std::getenv("GOW3_WARN_META_TEXTURE") != nullptr;
+            if (warn_meta && texture_cache.IsMeta(tsharp.Address())) {
+                LOG_WARNING(Render_Vulkan, "Unexpected metadata read by a shader (texture)");
+            }
 
-        const auto data_fmt = tsharp.GetDataFmt();
-        const auto num_fmt = tsharp.GetNumberFmt();
-        if (tsharp.Address() == 0 || data_fmt == AmdGpu::DataFormat::FormatInvalid) {
-            GowGraphicsLog::Record(GowGraphicsLog::EmptyTexture, unsigned(stage.sw_stage),
-                stage.pgm_hash, image_index, tsharp.Address(), 0, 0,
-                GowGraphicsLog::Missing(image_desc.sharp_fetch, image_desc.is_r128 ? 4 : 8));
-            image_bindings.emplace_back(VideoCore::ImageId{}, &image_desc_storage.emplace_back());
-            image_binding_entries.push_back(nullptr);
-            binding_proxy_ok.push_back(false);
-            image_descriptor_array_sizes.push_back(1);
-            continue;
-        }
+            const auto data_fmt = tsharp.GetDataFmt();
+            const auto num_fmt = tsharp.GetNumberFmt();
+            if (!table_count && (tsharp.Address() == 0 || data_fmt == AmdGpu::DataFormat::FormatInvalid)) {
+                GowGraphicsLog::Record(GowGraphicsLog::EmptyTexture, unsigned(stage.sw_stage),
+                    stage.pgm_hash, image_index, tsharp.Address(), 0, 0,
+                    GowGraphicsLog::Missing(image_desc.sharp_fetch, image_desc.is_r128 ? 4 : 8));
+                image_bindings.emplace_back(VideoCore::ImageId{}, &image_desc_storage.emplace_back());
+                image_binding_entries.push_back(nullptr);
+                binding_proxy_ok.push_back(false);
+                if (!table_count) image_descriptor_array_sizes.push_back(1);
+                continue;
+            }
 
-        if (!memory->IsValidGpuMapping(tsharp.Address(), 0) ||
-            !IsKnownFormat(data_fmt, num_fmt)) {
-            GowGraphicsLog::Record(GowGraphicsLog::InvalidTexture, unsigned(stage.sw_stage),
-                stage.pgm_hash, image_index, tsharp.Address(), 0, 0);
-            LOG_WARNING(Render_Vulkan,
-                        "Rejecting invalid T# address={:#x}, pitch={}, width={}, "
-                        "data_format={}, num_format={}",
-                        tsharp.Address(), tsharp.pitch, tsharp.width, static_cast<u32>(data_fmt),
-                        static_cast<u32>(num_fmt));
-            image_bindings.emplace_back(VideoCore::ImageId{}, &image_desc_storage.emplace_back());
-            image_binding_entries.push_back(nullptr);
-            binding_proxy_ok.push_back(false);
-            image_descriptor_array_sizes.push_back(1);
-            continue;
-        }
+            if (!memory->IsValidGpuMapping(tsharp.Address(), 0) ||
+                !IsKnownFormat(data_fmt, num_fmt)) {
+                GowGraphicsLog::Record(GowGraphicsLog::InvalidTexture, unsigned(stage.sw_stage),
+                    stage.pgm_hash, image_index, tsharp.Address(), 0, 0);
+                LOG_WARNING(Render_Vulkan,
+                            "Rejecting invalid T# address={:#x}, pitch={}, width={}, "
+                            "data_format={}, num_format={}",
+                            tsharp.Address(), tsharp.pitch, tsharp.width, static_cast<u32>(data_fmt),
+                            static_cast<u32>(num_fmt));
+                image_bindings.emplace_back(VideoCore::ImageId{}, &image_desc_storage.emplace_back());
+                image_binding_entries.push_back(nullptr);
+                binding_proxy_ok.push_back(false);
+                if (!table_count) image_descriptor_array_sizes.push_back(1);
+                continue;
+            }
 
-        const Shader::MipStorageFallbackMode mip_fallback_mode = image_desc.mip_fallback_mode;
-        // Same as image_desc.NumBindings(stage), without fetching the T# again.
-        const u32 num_bindings =
-            mip_fallback_mode == Shader::MipStorageFallbackMode::DynamicIndex
-                ? static_cast<u32>(tsharp.last_level - tsharp.base_level + 1)
-                : 1u;
-        const bool proxy_candidate = sample_proxies && num_bindings == 1 &&
-                                     !image_desc.needs_native && !image_desc.is_written &&
-                                     mip_fallback_mode == Shader::MipStorageFallbackMode::None;
+            const Shader::MipStorageFallbackMode mip_fallback_mode = image_desc.mip_fallback_mode;
+            // Same as image_desc.NumBindings(stage), without fetching the T# again.
+            const u32 num_bindings =
+                mip_fallback_mode == Shader::MipStorageFallbackMode::DynamicIndex
+                    ? static_cast<u32>(tsharp.last_level - tsharp.base_level + 1)
+                    : 1u;
+            const bool proxy_candidate = sample_proxies && num_bindings == 1 &&
+                                         !image_desc.needs_native && !image_desc.is_written &&
+                                         mip_fallback_mode == Shader::MipStorageFallbackMode::None;
 
-        auto& desc_entry =
-            prepared ? CachedImageDescEntry(tsharp, image_desc, prepared->image_hashes[image_index])
-                     : CachedImageDescEntry(tsharp, image_desc);
-        // GOW3_SCENE_DEBUG: proxied scene targets this binding reads at the native size, and why.
-        const auto debug_native = [&](const VideoCore::Image& image) {
-            if (!scene_debug_frame || proxy_candidate || !image.scene_proxy) return;
-            std::printf("Scene native read: %s %016llx %s %ux%u needs_native %d written %d "
-                        "bindings %u mip_fallback %d\n",
-                        stage.sw_stage == Shader::SwStage::Compute ? "cs" : "gfx",
-                        (unsigned long long)stage.pgm_hash,
-                        vk::to_string(image.info.pixel_format).c_str(), image.info.size.width,
-                        image.info.size.height, int(image_desc.needs_native),
-                        int(image_desc.is_written), num_bindings, int(mip_fallback_mode));
-        };
-        for (auto i = 0; i < num_bindings; i++) {
-            // gow3: a plain binding (no mip override) of the same T# resolves to the same image
-            // while no image was registered or unregistered.
-            if (mip_fallback_mode == Shader::MipStorageFallbackMode::None &&
-                desc_entry.found_generation == texture_cache.RegistryGeneration() &&
-                !Gow3Toggle::Disabled(Gow3Toggle::TextureBindingMemo)) {
-                desc_entry.pinned = bind_epoch;
-                auto& [image_id, _] =
-                    image_bindings.emplace_back(desc_entry.found_id, &desc_entry.found_desc);
-                image_binding_entries.push_back(&desc_entry);
+            auto& desc_entry =
+                prepared && !table_count ? CachedImageDescEntry(tsharp, image_desc, prepared->image_hashes[image_index])
+                         : CachedImageDescEntry(tsharp, image_desc);
+            // GOW3_SCENE_DEBUG: proxied scene targets this binding reads at the native size, and why.
+            const auto debug_native = [&](const VideoCore::Image& image) {
+                if (!scene_debug_frame || proxy_candidate || !image.scene_proxy) return;
+                std::printf("Scene native read: %s %016llx %s %ux%u needs_native %d written %d "
+                            "bindings %u mip_fallback %d\n",
+                            stage.sw_stage == Shader::SwStage::Compute ? "cs" : "gfx",
+                            (unsigned long long)stage.pgm_hash,
+                            vk::to_string(image.info.pixel_format).c_str(), image.info.size.width,
+                            image.info.size.height, int(image_desc.needs_native),
+                            int(image_desc.is_written), num_bindings, int(mip_fallback_mode));
+            };
+            for (auto i = 0; i < num_bindings; i++) {
+                // gow3: a plain binding (no mip override) of the same T# resolves to the same image
+                // while no image was registered or unregistered.
+                if (mip_fallback_mode == Shader::MipStorageFallbackMode::None &&
+                    desc_entry.found_generation == texture_cache.RegistryGeneration() &&
+                    !Gow3Toggle::Disabled(Gow3Toggle::TextureBindingMemo)) {
+                    desc_entry.pinned = bind_epoch;
+                    auto& [image_id, _] =
+                        image_bindings.emplace_back(desc_entry.found_id, &desc_entry.found_desc);
+                    image_binding_entries.push_back(&desc_entry);
+                    binding_proxy_ok.push_back(proxy_candidate);
+                    texture_cache.MarkFound(image_id);
+                    auto* image = &texture_cache.GetImage(image_id);
+                    if (auto depth_image_id = texture_cache.GetAssociatedDepth(*image)) {
+                        image_id = depth_image_id;
+                        image = &texture_cache.GetImage(image_id);
+                    }
+                    debug_native(*image);
+                    if (image->binding.is_bound) {
+                        image->binding.force_general |= image_desc.is_written;
+                    }
+                    image->binding.is_bound = 1u;
+                    continue;
+                }
+                auto& desc = image_desc_storage.emplace_back(desc_entry.desc);
+                auto& [image_id, _] = image_bindings.emplace_back(VideoCore::ImageId{}, &desc);
+                image_binding_entries.push_back(nullptr);
                 binding_proxy_ok.push_back(proxy_candidate);
-                texture_cache.MarkFound(image_id);
+
+                if (mip_fallback_mode == Shader::MipStorageFallbackMode::ConstantIndex) {
+                    ASSERT(num_bindings == 1);
+                    desc.view_info.range.base.level += image_desc.constant_mip_index;
+                    desc.view_info.range.extent.levels = 1;
+                } else if (mip_fallback_mode == Shader::MipStorageFallbackMode::DynamicIndex) {
+                    desc.view_info.range.base.level += i;
+                    desc.view_info.range.extent.levels = 1;
+                }
+
+                const u64 generation = texture_cache.RegistryGeneration();
+                image_id = texture_cache.FindImage(desc);
+                if (mip_fallback_mode == Shader::MipStorageFallbackMode::None &&
+                    generation == texture_cache.RegistryGeneration() &&
+                    desc_entry.pinned != bind_epoch) {
+                    desc_entry.found_generation = generation;
+                    desc_entry.found_id = image_id;
+                    desc_entry.found_desc = desc;
+                    desc_entry.view_memo = {};
+                }
                 auto* image = &texture_cache.GetImage(image_id);
                 if (auto depth_image_id = texture_cache.GetAssociatedDepth(*image)) {
+                    // If this image has an associated depth image, it's a stencil attachment.
+                    // Redirect the access to the actual depth-stencil buffer.
                     image_id = depth_image_id;
                     image = &texture_cache.GetImage(image_id);
                 }
                 debug_native(*image);
                 if (image->binding.is_bound) {
+                    // The image is already bound. In case if it is about to be used as storage we
+                    // need to force general layout on it.
                     image->binding.force_general |= image_desc.is_written;
                 }
                 image->binding.is_bound = 1u;
-                continue;
-            }
-            auto& desc = image_desc_storage.emplace_back(desc_entry.desc);
-            auto& [image_id, _] = image_bindings.emplace_back(VideoCore::ImageId{}, &desc);
-            image_binding_entries.push_back(nullptr);
-            binding_proxy_ok.push_back(proxy_candidate);
-
-            if (mip_fallback_mode == Shader::MipStorageFallbackMode::ConstantIndex) {
-                ASSERT(num_bindings == 1);
-                desc.view_info.range.base.level += image_desc.constant_mip_index;
-                desc.view_info.range.extent.levels = 1;
-            } else if (mip_fallback_mode == Shader::MipStorageFallbackMode::DynamicIndex) {
-                desc.view_info.range.base.level += i;
-                desc.view_info.range.extent.levels = 1;
             }
 
-            const u64 generation = texture_cache.RegistryGeneration();
-            image_id = texture_cache.FindImage(desc);
-            if (mip_fallback_mode == Shader::MipStorageFallbackMode::None &&
-                generation == texture_cache.RegistryGeneration() &&
-                desc_entry.pinned != bind_epoch) {
-                desc_entry.found_generation = generation;
-                desc_entry.found_id = image_id;
-                desc_entry.found_desc = desc;
-                desc_entry.view_memo = {};
-            }
-            auto* image = &texture_cache.GetImage(image_id);
-            if (auto depth_image_id = texture_cache.GetAssociatedDepth(*image)) {
-                // If this image has an associated depth image, it's a stencil attachment.
-                // Redirect the access to the actual depth-stencil buffer.
-                image_id = depth_image_id;
-                image = &texture_cache.GetImage(image_id);
-            }
-            debug_native(*image);
-            if (image->binding.is_bound) {
-                // The image is already bound. In case if it is about to be used as storage we
-                // need to force general layout on it.
-                image->binding.force_general |= image_desc.is_written;
-            }
-            image->binding.is_bound = 1u;
+            if (!table_count) image_descriptor_array_sizes.push_back(num_bindings);
         }
-
-        image_descriptor_array_sizes.push_back(num_bindings);
+        if (table_count) {
+            image_descriptor_array_sizes.push_back(table_count);
+            GowGraphicsLog::Record(GowGraphicsLog::Table, unsigned(stage.sw_stage),
+                stage.pgm_hash, image_index, valid_mask, table_count, std::popcount(valid_mask));
+        }
     }
 
     // Second pass to re-bind images that were updated after binding
@@ -2637,7 +2671,7 @@ bool Rasterizer::BindTexturesFromSet(const Shader::Info& stage, const PreparedSt
         return false;
     }
     for (const auto& image : stage.images) {
-        if (image.is_written || image.mip_fallback_mode != Shader::MipStorageFallbackMode::None) {
+        if (image.is_written || image.table.count || image.mip_fallback_mode != Shader::MipStorageFallbackMode::None) {
             return false;
         }
     }

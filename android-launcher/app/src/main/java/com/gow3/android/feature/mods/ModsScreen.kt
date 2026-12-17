@@ -46,7 +46,7 @@ internal fun ModsScreen() {
         Toggle(tr("Correção de iluminação (DMA)", "Lighting fix (DMA)"), ini["gow2018_dma"] != "0") {
             save(mapOf("gow2018_dma" to if(it) "1" else "0"))
         }
-        Toggle(tr("Correção de tabelas de shaders", "Shader table fix"), ini["gow2018_shader_tables"] != "0") {
+        Toggle(tr("Tabelas dinâmicas de texturas", "Dynamic texture tables"), ini["gow2018_shader_tables"] != "0") {
             save(mapOf("gow2018_shader_tables" to if(it) "1" else "0"))
         }
         Text(tr("Desative para usar a leitura da R12. Reinicie o jogo após alterar.",

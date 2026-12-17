@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <cstring>
 #include "common/types.h"
 #include "shader_recompiler/ir/type.h"
 #include "video_core/amdgpu/resource.h"
@@ -114,6 +115,17 @@ enum class MipStorageFallbackMode : u16 {
     ConstantIndex,
 };
 
+// Byte offsets, except for the slots in the flattened per-draw snapshot.
+struct GowImageTable {
+    u32 offset{};
+    u16 stride{};
+    u16 pointer{};
+    u16 flat{};
+    u8 count{};
+    bool buffer{};
+    bool operator==(const GowImageTable&) const = default;
+};
+
 struct ImageResource {
     SharpFetch<AmdGpu::Image> sharp_fetch{};
     bool is_depth{};
@@ -129,11 +141,31 @@ struct ImageResource {
     SharpFetchPostOp post_op{};
     u32 post_op_dw1_mask{};
 
-    constexpr AmdGpu::Image GetSharp(const auto& info) const noexcept {
+    GowImageTable table{};
+
+    AmdGpu::Image GetTableSharp(const auto& info, u32 slot) const noexcept {
+        const auto flat = info.FlatUserData();
+        const size_t start = table.flat + 8u * slot;
+        if (slot >= table.count || start + 8 > flat.size()) return AmdGpu::Image::Null(is_depth);
         AmdGpu::Image image{};
-        if (!Fetch(info.FlatUserData().data(), &image)) {
+        std::memcpy(&image, flat.data() + start, sizeof(image));
+        return FinishSharp(image);
+    }
+
+    AmdGpu::Image GetSharp(const auto& info) const noexcept {
+        for (u32 n = 0; n < table.count; ++n) {
+            auto candidate = GetTableSharp(info, n);
+            if (candidate) return candidate;
+        }
+        AmdGpu::Image image{};
+        if (table.count || !Fetch(info.FlatUserData().data(), &image)) {
             return AmdGpu::Image::Null(is_depth);
         }
+        return FinishSharp(image);
+    }
+
+    AmdGpu::Image FinishSharp(AmdGpu::Image image) const noexcept {
+        if (table.count && (!image.Valid() || !image)) return AmdGpu::Image::Null(is_depth);
         if (post_op == SharpFetchPostOp::ConvertCubeTo2DArray) {
             image.type = u64(AmdGpu::ImageType::Color2DArray);
             image.depth = (image.depth + 1) * 6 - 1;
@@ -166,6 +198,7 @@ struct ImageResource {
     }
 
     u32 NumBindings(const auto& info) const {
+        if (table.count) return table.count;
         const AmdGpu::Image tsharp = GetSharp(info);
         return (mip_fallback_mode == MipStorageFallbackMode::DynamicIndex)
                    ? (tsharp.last_level - tsharp.base_level + 1)

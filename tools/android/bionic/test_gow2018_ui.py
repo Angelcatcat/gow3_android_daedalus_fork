@@ -39,6 +39,13 @@ def tap(label):
                 shell('input','tap',str((x+u)//2),str((y+v)//2))
                 time.sleep(1)
                 return
+        if "540p" in label:
+            area=next((n for n in nodes if n.get("scrollable")=="true" and
+                       n.get("package")=="com.daedalus.gow2018"),None)
+            if area is not None:
+                x,y,u,v=map(int,re.findall(r'\d+',area.get('bounds')))
+                mid=str((x+u)//2)
+                shell('input','swipe',mid,str(y+(v-y)*3//4),mid,str(y+(v-y)//3),'450')
         time.sleep(1)
     raise ValueError((label,[n.get('text') for n in root.iter('node') if n.get('text')][:40]))
 def capture(name):
@@ -54,7 +61,11 @@ try:
     tap('SAVE|SALVAR')
     time.sleep(3)
     path=shell('find','/sdcard/Download','-name','GOW2018-Logs*.zip').splitlines()[0]
-    adb('pull',path,'check.zip')
+    for attempt in range(10):
+        adb('pull',path,'check.zip')
+        if zipfile.is_zipfile('check.zip'):
+            break
+        time.sleep(1)
     with zipfile.ZipFile('check.zip') as z:
         assert b'Log export requested' in z.read('logs/launcher.log')
     print('PASS: exported log archive with launcher events before game setup')

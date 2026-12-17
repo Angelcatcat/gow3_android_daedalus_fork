@@ -43,6 +43,14 @@ internal fun ModsScreen() {
         Text("GOD OF WAR   /   CUSA07408   ·   01.35",color=colors.gold,fontSize=12.sp)
         Text(tr("Correção de memória de 39 bits sempre ativa. O jogo usa o novo endereço após validar o eboot.",
             "The 39-bit memory fix is always on. The new address is applied after eboot validation."),color=colors.textMuted)
+        Toggle(tr("Filtrar efeitos translúcidos", "Filter translucent effects"), ini["gow2018_filter_alpha"] != "0") {
+            save(mapOf("gow2018_filter_alpha" to if(it) "1" else "0"))
+        }
+        Toggle(tr("Filtrar efeitos aditivos", "Filter additive effects"), ini["gow2018_filter_add"] != "0") {
+            save(mapOf("gow2018_filter_add" to if(it) "1" else "0"))
+        }
+        Text(tr("Pode ocultar partículas. Desative os dois filtros e reinicie para comparar com a R18.",
+            "May hide particles. Disable both filters and restart to compare with R18."), color=colors.textMuted)
         Toggle(tr("Turnip · Desativar LRZ", "Turnip · Disable LRZ"), ini["gow2018_depth_fix"] != "0") {
             save(mapOf("gow2018_depth_fix" to if(it) "1" else "0"))
         }

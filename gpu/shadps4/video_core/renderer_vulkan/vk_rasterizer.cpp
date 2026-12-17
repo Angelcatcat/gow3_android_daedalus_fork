@@ -44,6 +44,7 @@ struct Probe17 {
     u64 start{}, polled{}, lastTarget{}, lastShader{};
     u32 input{}, event{}, count{}, compute{}, geometry{}, display{};
     u64 probeShader{};
+    unsigned alphaHalf{}, alphaFull{}, additive{};
     bool done{};
     void Poll(Scheduler& scheduler) {
         if (done) return;
@@ -231,6 +232,18 @@ void Rasterizer::ProbePass(const Pipeline* pipeline, bool indirect, bool before)
         std::find(bound_images.begin(),bound_images.end(),cb_descs[0].first)==bound_images.end()) return;
     auto& im=texture_cache.GetImage(cb_descs[0].first);
     const auto address=im.info.guest_address;
+    if (indirect && !before && blend && p.count<46) {
+        const u64 vs=pipeline->GetStage(Shader::SwStage::Vertex).pgm_hash;
+        if (vs==0x9b0fd24cULL || vs==0x236866f4ULL) {
+            const bool add=vs==0x236866f4ULL;
+            const bool half=im.info.size.width<=960;
+            const unsigned ordinal=++(add ? p.additive : half ? p.alphaHalf : p.alphaFull);
+            if (ordinal==1 || (add && (ordinal==32 || ordinal==66)) ||
+                (!add && (half ? (ordinal==32 || ordinal==128 || ordinal==188) : ordinal==9))) {
+                p.Grid(instance,scheduler,im,add?"additive-layer":half?"alpha-half":"alpha-full");
+            }
+        }
+    }
     const bool screen=FrameCapture::IsDisplayBuffer(address);
     const bool change=p.lastTarget!=address || p.lastShader!=shader;
     if (change && (screen || quad || p.geometry<8) && (screen ? p.display<18 : p.count<46)) {
@@ -1450,6 +1463,16 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
     DrawIndirectRecord(pipeline, is_indexed, indirect, pred);
 }
 
+// R17 events 1916..1924 and 1934..2190. Constrain this temporary
+// workaround to the two indirect vertex programs and observed blend modes.
+// Keep the render pass, clears, barriers, query bookkeeping and all direct draws.
+static unsigned EffectGroup(u64 vs, bool blend, bool depth, u32 src, u32 dst, u32 op) {
+    if (!blend || !depth || src!=1 || op!=0) return 0;
+    if (vs==0x9b0fd24cULL && dst==5) return 1;
+    if (vs==0x236866f4ULL && dst==1) return 2;
+    return 0;
+}
+
 void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_indexed,
                                     const IndirectDraw& indirect, const DrawPredication& pred) {
     if (DrawPipe::OnStageB()) {
@@ -1522,9 +1545,25 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
     const u64 args_offset = base;
     const vk::Buffer counts = count_address != 0 ? count_buffer->Handle() : vk::Buffer{};
     const u64 counts_offset = count_address != 0 ? count_offset : 0;
+    const auto& blend0=Regs().blend_control[0];
+    const auto group=EffectGroup(pipeline->GetStage(Shader::SwStage::Vertex).pgm_hash,
+        bool(blend0.enable),bool(Regs().depth_control.depth_enable),u32(blend0.color_src_factor),
+        u32(blend0.color_dst_factor),u32(blend0.color_func));
+    static const bool filterAlpha=EmulatorSettingsImpl::Flag("GOW2018_FILTER_ALPHA",false);
+    static const bool filterAdd=EmulatorSettingsImpl::Flag("GOW2018_FILTER_ADD",false);
+    const bool filtered=(group==1 && filterAlpha) || (group==2 && filterAdd);
+    if (group) {
+        if (filtered) {
+            auto& skipped=group==1 ? GowGraphicsLog::skipAlpha : GowGraphicsLog::skipAdd;
+            skipped.fetch_add(1,std::memory_order_relaxed);
+        }
+        if (probe17.trace)
+            std::fprintf(probe17.trace,"  effect group=%u filtered=%d\n",group,int(filtered));
+    }
     scheduler.Record([=, this](vk::CommandBuffer cmdbuf) {
         predication.BeginDraw(cmdbuf, zpass_query, pred.predicated, predicate_state);
         for (const vk::Pipeline bound : {handle, square}) {
+            if (filtered) break;
             if (!bound) {
                 break;
             }

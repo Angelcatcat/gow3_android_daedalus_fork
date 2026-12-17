@@ -14,7 +14,8 @@ inline std::atomic<unsigned> totals[Count]{}, examples[Count]{}, packets{}, wind
 inline std::atomic<std::uint64_t> recorded[Count][256]{};
 inline std::atomic<unsigned> srtRuns{}, srtFault{}, srtNull{}, dmaScans{}, dmaOverflow{};
 inline std::atomic<unsigned> batches{}, partialMaps{}, inlineCopies{}, staleWrites{}, downloads{}, readRequests{}, writeRequests{};
-inline std::atomic<std::uint64_t> downloadBytes{};
+inline std::atomic<std::uint64_t> downloadBytes{}, earlyBytes{};
+inline std::atomic<unsigned> earlyIssued{}, earlyHits{}, earlyWaits{}, earlyInvalid{}, fusedFaults{};
 inline std::atomic<unsigned> skipAlpha{}, skipAdd{}, skipGeometry{}, fastSkips{}, geometryCandidates{};
 inline std::atomic<unsigned> emptyTables{}, missingSharp{};
 inline std::atomic<std::uint64_t> tableKeys[512]{};
@@ -72,10 +73,12 @@ inline unsigned Missing(const Fetch& fetch, unsigned count) {
 inline void Report() {
     using namespace std;
     const auto n = window.fetch_add(1, memory_order_relaxed);
-    fprintf(stderr,"GOW2018 buffers: id=%u readRequests=%u writeRequests=%u batches=%u downloads=%u transferBytes=%llu staleWrites=%u partialMaps=%u inlineCopies=%u\n",
+    fprintf(stderr,"GOW2018 buffers: id=%u readRequests=%u writeRequests=%u batches=%u downloads=%u transferBytes=%llu staleWrites=%u partialMaps=%u inlineCopies=%u prefetched=%u hits=%u hitWaits=%u invalidated=%u prefetchBytes=%llu fusedFaults=%u\n",
             n,readRequests.exchange(0),writeRequests.exchange(0),batches.exchange(0),
             downloads.exchange(0),(unsigned long long)downloadBytes.exchange(0),
-            staleWrites.exchange(0),partialMaps.exchange(0),inlineCopies.exchange(0));
+            staleWrites.exchange(0),partialMaps.exchange(0),inlineCopies.exchange(0),
+            earlyIssued.exchange(0), earlyHits.exchange(0), earlyWaits.exchange(0),
+            earlyInvalid.exchange(0), (unsigned long long)earlyBytes.exchange(0), fusedFaults.exchange(0));
     unsigned values[Count]{};
     for (unsigned i = 0; i < Count; ++i) values[i] = totals[i].exchange(0, memory_order_relaxed);
     fprintf(stderr, "GOW2018 window: id=%u emptyBuf=%u shortened=%u emptyTex=%u invalidTex=%u dmaPages=%u tableBinds=%u emptyTables=%u missingSharp=%u queueReg=%u srtRuns=%u srtFault=%u srtNull=%u dmaScans=%u dmaOverflow=%u skipAlpha=%u skipAdd=%u skipGeometry=%u fastSkips=%u geometryCandidates=%u\n",

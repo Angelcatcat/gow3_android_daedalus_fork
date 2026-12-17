@@ -83,7 +83,7 @@ public:
      * @param size          Size in bytes to mark or unmark as modified
      */
     template <Type type, bool enable>
-    void ChangeRegionState(u64 dirty_addr, u64 size) noexcept(type == Type::GPU) {
+    void ChangeRegionState(u64 dirty_addr, u64 size, u64 window = 0) noexcept(type == Type::GPU) {
         RENDERER_TRACE;
         const size_t offset = dirty_addr - cpu_addr;
         const size_t start_page = SanitizeAddress(offset) / TRACKER_BYTES_PER_PAGE;
@@ -103,6 +103,14 @@ public:
             bits.UnsetRange(start_page, end_page);
         }
         if constexpr (type == Type::CPU) {
+            if constexpr (enable) {
+                if (window) {
+                    const auto first = (offset / window) * (window / TRACKER_BYTES_PER_PAGE);
+                    RegionBits neighbours(~(gpu | writeable), first,
+                                          first + window / TRACKER_BYTES_PER_PAGE);
+                    cpu |= neighbours;
+                }
+            }
             UpdateProtection<!enable, false>();
         } else if (EmulatorSettings.GetReadbacksMode() == GpuReadbacksMode::Precise) {
             UpdateProtection<enable, true>();

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <chrono>
+#include <thread>
 #include <atomic>
 #include <cstdio>
 #include <array>
@@ -52,6 +53,132 @@ std::optional<u32> FindMemoryType(const vk::PhysicalDeviceMemoryProperties& prop
         }
     }
     return std::nullopt;
+}
+
+// Only the GPU command thread touches tickets. Mapping notifications can
+// arrive on a guest thread and invalidate them through the atomic map epoch.
+struct BufferCache::Early {
+    static constexpr u64 Window = 512_KB;
+    static constexpr unsigned Count = 12;
+    struct Ticket {
+        VAddr base{};
+        const Buffer* arena{};
+        u64 tick{}, epoch{};
+        bool valid{};
+        boost::container::small_vector<vk::BufferCopy, 4> copies;
+    };
+    struct Hot {
+        VAddr base{};
+        u64 demand{};
+        bool queued{};
+    };
+    std::array<Hot, 2048> hot{};
+    std::array<Ticket, Count> tickets{};
+    std::deque<VAddr> pending;
+    std::atomic<u64> epoch{1};
+    unsigned cursor{}, issued{}, used{};
+    u64 cooldown{};
+    Buffer storage;
+
+    explicit Early(const Vulkan::Instance& instance)
+        : storage(instance, 0, Count * Window, MemoryType::HostCached,
+                  "GOW2018 early readbacks", vk::BufferUsageFlagBits::eTransferDst) {}
+
+    Hot& Entry(VAddr base) { return hot[(base / Window) % hot.size()]; }
+    void Demand(VAddr base, u64 tick) {
+        auto& h = Entry(base);
+        h = {base, tick, false};
+    }
+    void Changed(VAddr addr, u64 size, u64 tick, bool written) {
+        if (!size) return;
+        const auto end = addr + size;
+        for (auto& t : tickets) {
+            if (t.valid && addr < t.base + Window && t.base < end) {
+                t.valid = false;
+                GowGraphicsLog::earlyInvalid.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+        if (!written || tick < cooldown || size > 8_MB) return;
+        for (VAddr base = Common::AlignDown(addr, Window); base < end; base += Window) {
+            auto& h = Entry(base);
+            if (h.base != base || !h.demand || tick - h.demand > 512 || h.queued) continue;
+            if (pending.size() >= 64) break;
+            h.queued = true;
+            pending.push_back(base);
+        }
+    }
+    Ticket* Find(const Buffer* arena, VAddr base, u64 tick) {
+        for (auto& t : tickets) {
+            if (t.valid && t.base == base && t.arena == arena && t.tick < tick &&
+                t.epoch == epoch.load(std::memory_order_acquire)) return &t;
+        }
+        return nullptr;
+    }
+};
+
+void BufferCache::RecordEarlyReadbacks() {
+    if (!early || early->pending.empty() ||
+        std::this_thread::get_id() != liverpool->GetGpuCommandProcessorThread()) return;
+    auto& e = *early;
+    const u64 tick = scheduler.CurrentTick();
+    if (tick < e.cooldown) return;
+    // Back off when the workload stops reusing completed snapshots.
+    if (e.issued >= 64) {
+        if (e.used < 8) e.cooldown = tick + 256;
+        e.used = e.issued = 0;
+        if (tick < e.cooldown) return;
+    }
+    unsigned recorded = 0;
+    const auto done = scheduler.GetWorkSemaphore()->KnownGpuTick();
+    for (unsigned probe = 0; probe < 8 && !e.pending.empty() && recorded < 2; ++probe) {
+        auto& t = e.tickets[e.cursor];
+        if (t.tick > done) break; // never wait for a staging slot
+        const VAddr base = e.pending.front();
+        e.pending.pop_front();
+        auto& h = e.Entry(base);
+        if (h.base != base || !h.queued) continue;
+        h.queued = false;
+        if (tick - h.demand > 512 || base >= (1ULL << ADDRESS_SPACE_BITS)) continue;
+        const auto* arena = address_space[base >> arena_page_bits];
+        if (!arena || !arena->IsInBounds(base, Early::Window)) continue;
+        const u64 epoch = e.epoch.load(std::memory_order_acquire);
+        boost::container::small_vector<vk::BufferCopy, 4> copies;
+        u64 bytes = 0;
+        bool too_large = false;
+        gpu_modified_ranges.ForEachInRange(base, Early::Window, [&](VAddr lo, VAddr hi) {
+            if (hi <= lo) return;
+            if (copies.size() >= 64 || bytes + (hi-lo) > Early::Window) {
+                too_large = true;
+                return;
+            }
+            copies.emplace_back(lo - arena->cpu_addr, e.cursor * Early::Window + bytes, hi-lo);
+            bytes += Common::AlignUp<u64>(hi-lo, 64);
+        });
+        if (too_large || !bytes || epoch != e.epoch.load(std::memory_order_acquire)) continue;
+        t.base = base;
+        t.arena = arena;
+        t.tick = tick;
+        t.epoch = epoch;
+        t.valid = true;
+        t.copies = std::move(copies);
+        runtime.CopyBuffer(arena, &e.storage, t.copies);
+        e.cursor = (e.cursor + 1) % Early::Count;
+        ++e.issued;
+        ++recorded;
+        GowGraphicsLog::earlyBytes.fetch_add(bytes, std::memory_order_relaxed);
+        GowGraphicsLog::earlyIssued.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (recorded) {
+        scheduler.Record([](vk::CommandBuffer cmd) {
+            const vk::MemoryBarrier2 barrier{
+                .srcStageMask = vk::PipelineStageFlagBits2::eCopy,
+                .srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
+                .dstStageMask = vk::PipelineStageFlagBits2::eHost,
+                .dstAccessMask = vk::AccessFlagBits2::eHostRead,
+            };
+            cmd.pipelineBarrier2(vk::DependencyInfo{.memoryBarrierCount = 1, .pMemoryBarriers = &barrier});
+        });
+    }
 }
 
 BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& scheduler_,
@@ -107,14 +234,47 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
     runtime.FillBuffer(bda_pagetable_buffer.get(), 0u, bda_pagetable_size, 0u);
     auto* faults = GetFaultBuffer();
     runtime.FillBuffer(faults, 0u, faults->SizeBytes(), 0u);
+    if (EmulatorSettingsImpl::Flag("GOW2018_PREFETCH", false) &&
+        !EmulatorSettingsImpl::Flag("GOW3_DRAW_PIPE", false) &&
+        EmulatorSettings.GetReadbacksMode() == GpuReadbacksMode::Relaxed) {
+        early = std::make_unique<Early>(instance);
+        if (early->storage.mapped_data.empty()) {
+            early.reset();
+        } else {
+            // Also catch fills and image transfers outside ObtainBuffer.
+            runtime.SetArenaWriteHook([](void* ctx, VAddr addr, u64 size) {
+                static_cast<Early*>(ctx)->Changed(addr, size, 0, false);
+            }, early.get());
+        }
+    }
 }
 
-BufferCache::~BufferCache() = default;
+BufferCache::~BufferCache() {
+    if (early) runtime.SetArenaWriteHook(nullptr, nullptr);
+}
 
-void BufferCache::InvalidateMemory(VAddr device_addr, u64 size, bool assume_locks) {
-    memory_tracker->InvalidateRegion(device_addr, size, [this, device_addr, size, assume_locks] {
+void BufferCache::InvalidateMemory(VAddr device_addr, u64 size, bool assume_locks, bool fault) {
+    if (early && !fault) early->epoch.fetch_add(1, std::memory_order_release);
+    static const u64 window = [] {
+        const char* env = std::getenv("GOW3_FAULT_WINDOW");
+        const u64 kib = env ? std::strtoull(env, nullptr, 10) : 256;
+        return std::bit_ceil(std::clamp<u64>(kib, 4, 1024)) * 1024;
+    }();
+    const bool extend = fault && window > TRACKER_BYTES_PER_PAGE &&
+                        !Gow3Toggle::Disabled(Gow3Toggle::FaultWindow);
+    // Don't extend across a boundary on a straddling store. The window
+    // divides a 4 MiB tracker region, so the fused change uses one lock.
+    const bool fuse = extend && device_addr % TRACKER_BYTES_PER_PAGE + size <= TRACKER_BYTES_PER_PAGE;
+    bool flushed = false;
+    memory_tracker->InvalidateRegion(device_addr, size, [&,this] {
+        flushed = true;
         ReadMemory(device_addr, size, true, assume_locks);
-    });
+    }, fuse ? window : 0);
+    if (extend && (!fuse || flushed)) {
+        memory_tracker->ExtendWriteFault(Common::AlignDown(device_addr, window), window);
+    } else if (fuse) {
+        GowGraphicsLog::fusedFaults.fetch_add(1, std::memory_order_relaxed);
+    }
 }
 
 // gow3: the game fills its per-frame buffers (constants, skinning output) sequentially and
@@ -151,18 +311,6 @@ void BufferCache::SmallGuestCopy(const Gow3Copy::Item& item) {
     Gow3Copy::QueueCopy(item);
 }
 
-void BufferCache::ExtendWriteFault(VAddr device_addr) {
-    static const u64 window = [] {
-        const char* env = std::getenv("GOW3_FAULT_WINDOW");
-        const u64 kib = env ? std::strtoull(env, nullptr, 10) : 256;
-        return std::bit_ceil(std::clamp<u64>(kib, 4, 1024)) * 1024;
-    }();
-    if (window <= TRACKER_BYTES_PER_PAGE || Gow3Toggle::Disabled(Gow3Toggle::FaultWindow)) {
-        return;
-    }
-    memory_tracker->ExtendWriteFault(Common::AlignDown(device_addr, window), window);
-}
-
 void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool assume_locks) {
     const auto flush_request = [this, device_addr, size, is_write] {
         // Another queued fault may already have downloaded this page.
@@ -191,7 +339,11 @@ void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool as
             const char* value=std::getenv("GOW2018_BATCH_BUFFERS");
             return value && *value=='1';
         }();
-        if (batch && size<=WindowSize && memory_tracker->IsRegionGpuModified(device_addr,size)) {
+        const bool eligible = early && window_end-window_start == WindowSize &&
+                              device_addr + size <= window_end;
+        if (eligible) early->Demand(window_start, scheduler.CurrentTick());
+        const bool predicted = eligible && early->Find(arena, window_start, scheduler.CurrentTick());
+        if (!predicted && batch && size<=WindowSize && memory_tracker->IsRegionGpuModified(device_addr,size)) {
             // Take the widest affordable cluster. Fall back to a smaller
             // one if the larger cluster contains an unrelated dense buffer.
             for (u64 cluster : {4_MB, 2_MB, 1_MB}) {
@@ -251,6 +403,43 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
     if (total_size_bytes == 0) {
         return;
     }
+    // Keep the exact demand-time ranges authoritative, even on a cache hit.
+    // No tracker locks are held during the timeline wait or the backing copy.
+    if (early) {
+        auto* t = size == Early::Window ?
+            early->Find(arena, device_addr, scheduler.CurrentTick()) : nullptr;
+        if (t && t->copies.size() == copies.size() &&
+            std::equal(copies.begin(), copies.end(), t->copies.begin(),
+                [](const auto& a, const auto& b) {
+                    return a.srcOffset == b.srcOffset && a.size == b.size;
+                })) {
+            if (!scheduler.IsFree(t->tick)) {
+                GowGraphicsLog::earlyWaits.fetch_add(1, std::memory_order_relaxed);
+                scheduler.Wait(t->tick);
+            }
+            if (t->valid && t->epoch == early->epoch.load(std::memory_order_acquire)) {
+                t->valid = false;
+                const auto offset = t->copies.front().dstOffset;
+                early->storage.Invalidate(offset, total_size_bytes);
+                bool landed = true;
+                for (const auto& copy : t->copies) {
+                    auto* dst = std::bit_cast<u8*>(arena_base + copy.srcOffset);
+                    if (!memory->TryWriteBacking(dst, early->storage.mapped_data.data()+copy.dstOffset,
+                                                 copy.size)) {
+                        landed = false;
+                        break;
+                    }
+                }
+                if (landed) {
+                    ++early->used;
+                    GowGraphicsLog::earlyHits.fetch_add(1, std::memory_order_relaxed);
+                    memory_tracker->UnmarkRegionAsGpuModified(device_addr, size);
+                    return;
+                }
+            }
+        }
+        early->Changed(device_addr, size, scheduler.CurrentTick(), false);
+    }
     const auto download = staging_pool.Request(total_size_bytes, VideoCore::MemoryType::HostCached);
     for (auto& copy : copies) {
         copy.dstOffset += download.offset;
@@ -258,6 +447,7 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
     GowGraphicsLog::downloads.fetch_add(1,std::memory_order_relaxed);
     GowGraphicsLog::downloadBytes.fetch_add(total_size_bytes,std::memory_order_relaxed);
     runtime.CopyBuffer(arena, download.buffer, copies);
+    RecordEarlyReadbacks();
     scheduler.Finish();
 
     download.buffer->Invalidate(download.offset, download.size);
@@ -402,6 +592,7 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
     }
     if (is_written) {
         gpu_modified_ranges.Add(device_addr, size);
+        if (early) early->Changed(device_addr, size, scheduler.CurrentTick(), true);
     }
     return {arena, arena->Offset(device_addr)};
 }
@@ -431,7 +622,10 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBufferRanges(
         }, [&] { staging = UploadCopies(arena, copies, bytes); });
     if (staging) runtime.CopyBuffer(staging, arena, copies);
     if (is_written) {
-        for (auto [offset, length] : *normalized) gpu_modified_ranges.Add(device_addr + offset, length);
+        for (auto [offset, length] : *normalized) {
+            gpu_modified_ranges.Add(device_addr + offset, length);
+            if (early) early->Changed(device_addr + offset, length, scheduler.CurrentTick(), true);
+        }
     }
     return {arena, arena->Offset(device_addr)};
 }
@@ -482,6 +676,7 @@ void BufferCache::ProcessFaultBuffer() {
 }
 
 void BufferCache::MapMemory(VAddr addr, u64 size) {
+    if (early) early->epoch.fetch_add(1, std::memory_order_release);
     memory_tracker->MarkRegionAsCpuModified(addr, size);
 }
 

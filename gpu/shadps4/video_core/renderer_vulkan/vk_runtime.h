@@ -99,6 +99,11 @@ public:
 
     void FlushBarriers();
 
+    void SetArenaWriteHook(void (*hook)(void*, VAddr, u64), void* context) {
+        arena_write_hook = hook;
+        arena_write_context = context;
+    }
+
     /// gow3: runs before this thread changes image state (layouts, pending image
     /// barriers): the rasterizer joins its texture binding helper there (BindHelper).
     void SetImageAccessHook(void (*hook)(void*), void* context) {
@@ -112,6 +117,8 @@ public:
     }
 
 private:
+    void (*arena_write_hook)(void*, VAddr, u64) = nullptr;
+    void* arena_write_context = nullptr;
     void (*image_access_hook)(void*) = nullptr;
     void* image_access_context = nullptr;
     const Instance& instance;

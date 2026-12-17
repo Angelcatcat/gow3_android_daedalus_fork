@@ -320,6 +320,21 @@ void runtime_stream_report(uintptr_t src) {
 }
 static ssize_t asset_read(int fd,int h,void *dst,uint64_t size,int64_t off,int positioned) {
     uintptr_t addr=(uintptr_t)dst;
+#ifdef __ANDROID__
+    // The fixed GOW scratch mapping is normally only 64 KiB. Respect
+    // adjacent mappings when present and return a real short read on a gap.
+    if (addr>=UINT64_C(0x4f80000000) && addr<=UINT64_C(0x4f80010000) &&
+        size>UINT64_C(0x4f80010000)-addr) {
+        extern uint64_t runtime_memory_clamp(uintptr_t,uint64_t);
+        uint64_t available=runtime_memory_clamp(addr,size);
+        if (available<size) {
+            fprintf(stderr,"GOW2018 stability: short asset dst=%p requested=%llu available=%llu\n",
+                    dst,(unsigned long long)size,(unsigned long long)available);
+            if (!available) { errno=EFAULT; return -1; }
+            size=available;
+        }
+    }
+#endif
     int stage=fd>=3 && fd<MAX_FILES && size && size<=8*1024*1024 &&
               addr>=UINT64_C(0x1000000000) && addr<UINT64_C(0xfc00000000);
     unsigned char *scratch=NULL;

@@ -1802,6 +1802,16 @@ bool Rasterizer::HelperEligible(const Pipeline* pipeline) const {
     return true;
 }
 
+// Validate before ImageInfo::UpdateSize multiplies mip sizes by the layer
+// count. A sparse table can contain non-image data between real descriptors.
+static bool FitsImageShape(const AmdGpu::Image& image, u32 layer_limit) {
+    const u32 depth = image.GetBaseType() == AmdGpu::ImageType::Color3D ? image.depth + 1 : 1;
+    const u32 largest = std::max({u32(image.width + 1), u32(image.height + 1), depth});
+    const u32 levels = image.NumLevels();
+    return image.NumLayers() <= layer_limit && levels <= u32(std::bit_width(largest)) &&
+           (image.NumSamples() > 1 || image.base_level <= image.last_level);
+}
+
 bool Rasterizer::TexturesBindableOnHelper(const Shader::Info& stage,
                                           const PreparedStage* prepared) {
     const u64 generation = texture_cache.RegistryGeneration();
@@ -1819,6 +1829,7 @@ bool Rasterizer::TexturesBindableOnHelper(const Shader::Info& stage,
             !IsKnownFormat(data_fmt, num_fmt)) {
             continue; // null descriptor
         }
+        if (!FitsImageShape(tsharp, instance.MaxImageArrayLayers())) return false;
         const auto& entry =
             prepared ? CachedImageDescEntry(tsharp, image_desc, prepared->image_hashes[image_index])
                      : CachedImageDescEntry(tsharp, image_desc);
@@ -2608,6 +2619,21 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
         u32 valid_mask = 0;
         for (u32 slot = 0; slot < (table_count ? table_count : 1u); ++slot) {
             const auto tsharp = table_count ? image_desc.GetTableSharp(stage, slot) : representative;
+            if (tsharp && !FitsImageShape(tsharp, instance.MaxImageArrayLayers())) {
+                static std::atomic<unsigned> rejected{};
+                if (rejected.fetch_add(1, std::memory_order_relaxed) < 24)
+                    std::fprintf(stderr, "GOW2018 stability: rejected image shader=%#llx index=%u slot=%u address=%#llx %ux%u layers=%u mips=%u limit=%u\n",
+                         (unsigned long long)stage.pgm_hash, image_index, slot,
+                         (unsigned long long)tsharp.Address(), u32(tsharp.width+1), u32(tsharp.height+1),
+                         tsharp.NumLayers(), tsharp.NumLevels(), instance.MaxImageArrayLayers());
+                GowGraphicsLog::Record(GowGraphicsLog::InvalidTexture, unsigned(stage.sw_stage),
+                    stage.pgm_hash, image_index, tsharp.Address(), 0, 0);
+                image_bindings.emplace_back(VideoCore::ImageId{}, &image_desc_storage.emplace_back());
+                image_binding_entries.push_back(nullptr);
+                binding_proxy_ok.push_back(false);
+                if (!table_count) image_descriptor_array_sizes.push_back(1);
+                continue;
+            }
             if (table_count) {
                 // A descriptor array has one SPIR-V type. Preserve holes so the
                 // shader's original index still selects the correct entry.
@@ -3479,7 +3505,8 @@ void Rasterizer::FillBuffer(VAddr address, u32 num_bytes, u32 value, bool is_gds
                "FillBuffer address and size must be a multiple of 4 bytes");
     if (!is_gds) {
         texture_cache.ClearMeta(address);
-        if (!buffer_cache.IsRegionGpuModified(address, num_bytes)) {
+        if (!buffer_cache.IsRegionGpuModified(address, num_bytes) &&
+            memory->ClampRangeSize(address, num_bytes) == num_bytes) {
             u32* buffer = std::bit_cast<u32*>(address);
             std::fill(buffer, buffer + (num_bytes / sizeof(u32)), value);
             return;
@@ -3498,7 +3525,9 @@ void Rasterizer::CopyBuffer(VAddr dst, VAddr src, u32 num_bytes, bool dst_gds, b
     DrainDrawPipe();
     if (!dst_gds && !buffer_cache.IsRegionGpuModified(dst, num_bytes)) {
         if (!src_gds && !buffer_cache.IsRegionGpuModified(src, num_bytes) &&
-            !texture_cache.FindImageFromRange(src, num_bytes)) {
+            !texture_cache.FindImageFromRange(src, num_bytes) &&
+            memory->ClampRangeSize(src, num_bytes) == num_bytes &&
+            memory->ClampRangeSize(dst, num_bytes) == num_bytes) {
             // Both buffers were not transferred to GPU yet. Can safely copy in host memory.
             std::memcpy(std::bit_cast<void*>(dst), std::bit_cast<void*>(src), num_bytes);
             return;

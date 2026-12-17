@@ -57,6 +57,16 @@ int main(void) {
     assert(!batch_map2(&e,1,&done,MAP_FIXED_FLAG) && done==1);
     assert(*(unsigned char*)e.start==42);
     phys+=e.length;
+    assert(runtime_memory_clamp((uintptr_t)fixed,131072)==65536);
+    const uintptr_t samples[]={0x3104800000ULL,0x34d6800000ULL,0x41dd000000ULL};
+    for (size_t i=0;i<3;++i) {
+        void *page=(char*)base+samples[i];
+        size_t idx=vma_index((uintptr_t)page);
+        assert(idx<vma_count && vmas[idx].phys==GOW_GUARD);
+        assert(!direct_map(&page,98304,3,MAP_FIXED_FLAG,phys,PAGE));
+        memset(page,99,98304);
+        assert(!direct_unmap(page,98304));
+    }
     int failed=0;
     for (size_t i=0;i<sizeof(requests)/sizeof(*requests);++i) {
         void *page=(char*)base+requests[i].offset;

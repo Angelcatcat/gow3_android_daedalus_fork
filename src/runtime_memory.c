@@ -409,13 +409,17 @@ static uintptr_t reserve_prt(uint64_t size, uint64_t alignment) {
         // Prefer a complete window, then narrower ranges retaining both
         // +0x3818800000 and the high streaming pages before legacy fallbacks.
         {0x2700000000ULL,0x4400000000ULL},
+        // R20 streamed from +0x3104800000 through the previous high
+        // offsets. Slide in 256 MiB steps to fit between host mappings.
+        {0x3000000000ULL,0x4300000000ULL},
+        {0x3100000000ULL,0x4200000000ULL},
         {0x3200000000ULL,0x4300000000ULL},
         {0x3800000000ULL,0x4200000000ULL},
         {0x2700000000ULL,0x4100000000ULL},
         {0x3200000000ULL,0x4000000000ULL},
         {0x3800000000ULL,0x3f00000000ULL},
     };
-    const uintptr_t step=alignment>0x40000000ULL ? alignment : 0x40000000ULL;
+    const uintptr_t step=alignment>0x10000000ULL ? alignment : 0x10000000ULL;
     unsigned conflicts=0;
     for (size_t w=0;w<sizeof(windows)/sizeof(*windows);++w) {
         size_t span=windows[w].hi-windows[w].lo;

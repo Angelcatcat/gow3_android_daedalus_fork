@@ -370,6 +370,10 @@ public:
         return properties.pipelineCacheUUID;
     }
 
+    u32 MaxImageArrayLayers() const noexcept {
+        return properties.limits.maxImageArrayLayers;
+    }
+
     /// Returns the minimum required alignment for uniforms
     vk::DeviceSize UniformMinAlignment() const {
         return properties.limits.minUniformBufferOffsetAlignment;

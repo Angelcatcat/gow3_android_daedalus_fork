@@ -279,6 +279,22 @@ static void fault(int sig, siginfo_t *info, void *context) {
             (unsigned long)regs.gpr[GUEST_RBP],(unsigned long)regs.gpr[GUEST_RSP]);
         ssize_t consumed=write(2,line,strlen(line)); (void)consumed;
     }
+#if defined(__ANDROID__) && defined(__aarch64__)
+    // Leaf libc routines often have no unwind frame. Keep the caller and
+    // live argument registers even if backtrace stops at the signal frame.
+    if (in_guest != GUEST_CPU_IN_GUEST) {
+        const ucontext_t *uc=(const ucontext_t *)context;
+        const uintptr_t lr=(uintptr_t)uc->uc_mcontext.regs[30] & UINT64_C(0x0000ffffffffffff);
+        Dl_info caller={0};
+        const int known=dladdr((void*)lr,&caller) && caller.dli_fname;
+        snprintf(line,sizeof(line),"GOW2018 stability: fault code=%d lr=%s+%#lx x0=%#lx x1=%#lx x2=%#lx\n",
+                 info->si_code,known ? caller.dli_fname : "?",
+                 (unsigned long)(lr-(known ? (uintptr_t)caller.dli_fbase : 0)),
+                 (unsigned long)uc->uc_mcontext.regs[0],(unsigned long)uc->uc_mcontext.regs[1],
+                 (unsigned long)uc->uc_mcontext.regs[2]);
+        ssize_t reported=write(2,line,strlen(line)); (void)reported;
+    }
+#endif
     if (gpu_enabled) gow3gpu_dump_guest_writes(context);
     /* Host call chain (frames with unwind info; guest frames end it). */
     void *frames[32];

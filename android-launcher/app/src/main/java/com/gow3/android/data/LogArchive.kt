@@ -57,7 +57,7 @@ internal object LogArchive {
                     ++frameReports
                     lastStage = "frame statistics"
                 }
-                line.startsWith("Guest fault") || line.startsWith("STOP:") -> lastStage = "runtime fault or stop"
+                line.startsWith("Host fault") || line.startsWith("Guest fault") || line.startsWith("STOP:") -> lastStage = "runtime fault or stop"
             }
             when {
                 line.startsWith("GOW2018 DMA:") || line.startsWith("GOW2018 GPU: dynamic constants=") || line.startsWith("GOW2018 profile:") -> {
@@ -76,8 +76,10 @@ internal object LogArchive {
                     }
                 }
                 (line.startsWith("GOW2018 bind:") || line.startsWith("GOW2018 table:") || line.startsWith("GOW2018 tables:") || line.startsWith("GOW2018 rejected:")) && samples.size < 640 -> samples.add(line.take(300))
-                line.startsWith("GOW2018 window:") || line.startsWith("Frame stats:") ||
-                line.startsWith("Guest fault") || line.startsWith("STOP:") -> {
+                line.startsWith("GOW2018: PRT guard") || line.startsWith("GOW2018: sparse map rejected") ||
+                line.startsWith("GOW2018: batch failure") || line.startsWith("GOW2018: sparse mapping") ||
+                line.startsWith("Exit ") || line.startsWith("GOW2018 window:") || line.startsWith("Frame stats:") ||
+                line.startsWith("Host fault") || line.startsWith("Guest fault") || line.startsWith("STOP:") -> {
                     if (windows.size == 80) windows.removeFirst()
                     windows.addLast(line.take(420))
                 }

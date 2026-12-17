@@ -3,6 +3,11 @@
 
 #include "video_core/gow_graphics_log.h"
 #include <bit>
+#include <vk_mem_alloc.h>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
 #include <xxhash.h>
 #include "video_core/renderer_vulkan/ui_composition.h"
 #include "gow3_toggles.h"
@@ -30,6 +35,197 @@
 #include "video_core/texture_cache/texture_cache.h"
 
 namespace Vulkan {
+// Opt-in capture on the GPU command stream. Keep only a grid of original
+// texels, without tone mapping or interpreting HDR as 8-bit display color.
+namespace {
+struct Probe17 {
+    FILE* trace{};
+    std::string dir;
+    u64 start{}, polled{}, lastTarget{}, lastShader{};
+    u32 input{}, event{}, count{}, compute{}, geometry{}, display{};
+    bool done{};
+    void Poll(Scheduler& scheduler) {
+        if (done) return;
+        const auto flip = FrameCapture::FlipCount();
+        if (trace && (flip >= start+2 || event >= 16000)) {
+            std::fprintf(trace,"end events=%u grids=%u flips=%llu\n",event,count,
+                         (unsigned long long)(flip-start));
+            std::fclose(trace);
+            trace=nullptr;
+            done=true;
+            std::fprintf(stderr,"GOW2018 capture: recorded events=%u grids=%u\n",event,count);
+            scheduler.DeferPriorityOperation([path=dir+"/complete.txt",total=count] {
+                if (auto* f=std::fopen(path.c_str(),"w")) {
+                    std::fprintf(f,"grids=%u\n",total);
+                    std::fclose(f);
+                }
+            });
+            return;
+        }
+        if (trace || polled==flip) return;
+        polled=flip;
+        static const char* root=std::getenv("GOW2018_CAPTURE_DIR");
+        if (!root || std::remove((std::string(root)+"/request").c_str())!=0) return;
+        dir=root;
+        trace=std::fopen((dir+"/passes.txt").c_str(),"w");
+        if (!trace) return;
+        start=flip;
+        std::fprintf(stderr,"GOW2018 capture: started at flip %llu\n",(unsigned long long)start);
+        std::fprintf(trace,"96x54 grid, native little-endian Vulkan texels, mip=0 layer=0. Event order is GPU command order.\n");
+    }
+    void Grid(const Instance& device, Scheduler& scheduler, VideoCore::Image& im,
+              const char* label) {
+        const u32 w=im.info.size.width,h=im.info.size.height;
+        if (!trace || count>=64 || !im.backing || im.backing->num_samples!=1 ||
+            !im.backing->subresource_states.empty() || im.info.props.is_depth ||
+            im.info.props.is_volume || im.info.props.is_block || im.scene_proxy ||
+            w<480 || w>2048 || h<270 || h>1200 || w*10<h*14 || w*10>h*22 ||
+            !(im.usage_flags & vk::ImageUsageFlagBits::eTransferSrc)) return;
+        const auto layout=im.backing->state.layout;
+        if (layout!=vk::ImageLayout::eGeneral && layout!=vk::ImageLayout::eColorAttachmentOptimal &&
+            layout!=vk::ImageLayout::eAttachmentOptimal && layout!=vk::ImageLayout::eShaderReadOnlyOptimal) return;
+        const auto fmt=device.GetSupportedFormat(im.info.pixel_format,im.format_features);
+        u32 bpp=4;
+        switch (fmt) {
+        case vk::Format::eR16G16B16A16Sfloat:
+        case vk::Format::eR16G16B16A16Unorm: bpp=8; break;
+        case vk::Format::eR8G8B8A8Unorm: case vk::Format::eR8G8B8A8Srgb:
+        case vk::Format::eB8G8R8A8Unorm: case vk::Format::eB8G8R8A8Srgb:
+        case vk::Format::eA2B10G10R10UnormPack32: case vk::Format::eA2R10G10B10UnormPack32:
+        case vk::Format::eB10G11R11UfloatPack32: case vk::Format::eR16G16Sfloat:
+        case vk::Format::eR32Sfloat: break;
+        default: return;
+        }
+        const auto alloc=device.GetAllocator();
+        const VkBufferCreateInfo ci{.sType=VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+            .size=VkDeviceSize(w)*54*bpp,.usage=VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+        const VmaAllocationCreateInfo ai{.flags=VMA_ALLOCATION_CREATE_MAPPED_BIT |
+            VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT,.usage=VMA_MEMORY_USAGE_AUTO_PREFER_HOST};
+        VkBuffer buf{};
+        VmaAllocation mem{};
+        VmaAllocationInfo mapped{};
+        if (vmaCreateBuffer(alloc,&ci,&ai,&buf,&mem,&mapped)!=VK_SUCCESS) return;
+        if (!mapped.pMappedData) { vmaDestroyBuffer(alloc,buf,mem); return; }
+        scheduler.EndRendering();
+        auto cmd=scheduler.CommandBuffer();
+        vk::ImageMemoryBarrier2 barrier{
+            .srcStageMask=vk::PipelineStageFlagBits2::eAllCommands,
+            .srcAccessMask=vk::AccessFlagBits2::eMemoryRead | vk::AccessFlagBits2::eMemoryWrite,
+            .dstStageMask=vk::PipelineStageFlagBits2::eTransfer,
+            .dstAccessMask=vk::AccessFlagBits2::eTransferRead,
+            .oldLayout=layout,.newLayout=vk::ImageLayout::eTransferSrcOptimal,
+            .srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,
+            .image=im.GetImage(),.subresourceRange={vk::ImageAspectFlagBits::eColor,0,1,0,1}};
+        cmd.pipelineBarrier2({.imageMemoryBarrierCount=1,.pImageMemoryBarriers=&barrier});
+        std::array<vk::BufferImageCopy,54> rows{};
+        for (u32 i=0;i<54;++i) {
+            rows[i]=vk::BufferImageCopy{.bufferOffset=VkDeviceSize(i)*w*bpp,
+                .imageSubresource={vk::ImageAspectFlagBits::eColor,0,0,1},
+                .imageOffset={0,int((2*i+1)*h/108),0},.imageExtent={w,1,1}};
+        }
+        cmd.copyImageToBuffer(im.GetImage(),vk::ImageLayout::eTransferSrcOptimal,buf,rows);
+        std::swap(barrier.oldLayout,barrier.newLayout);
+        std::swap(barrier.srcStageMask,barrier.dstStageMask);
+        std::swap(barrier.srcAccessMask,barrier.dstAccessMask);
+        const vk::MemoryBarrier2 host{.srcStageMask=vk::PipelineStageFlagBits2::eTransfer,
+            .srcAccessMask=vk::AccessFlagBits2::eTransferWrite,.dstStageMask=vk::PipelineStageFlagBits2::eHost,
+            .dstAccessMask=vk::AccessFlagBits2::eHostRead};
+        cmd.pipelineBarrier2({.memoryBarrierCount=1,.pMemoryBarriers=&host,
+                              .imageMemoryBarrierCount=1,.pImageMemoryBarriers=&barrier});
+        const auto name=std::to_string(++count)+".raw";
+        std::fprintf(trace,"  grid %s %s addr=%llx %ux%u format=%s bpp=%u\n",name.c_str(),label,
+            (unsigned long long)im.info.guest_address,w,h,vk::to_string(fmt).c_str(),bpp);
+        std::fflush(trace);
+        scheduler.DeferPriorityOperation([=,file=dir+"/"+name] {
+            if (vmaInvalidateAllocation(alloc,mem,0,VK_WHOLE_SIZE)==VK_SUCCESS) {
+                std::array<unsigned char,96*54*8> grid;
+                for (u32 y=0;y<54;++y) for(u32 x=0;x<96;++x)
+                    std::memcpy(grid.data()+(y*96+x)*bpp,
+                        static_cast<unsigned char*>(mapped.pMappedData)+(y*w+(2*x+1)*w/192)*bpp,bpp);
+                if (auto* f=std::fopen(file.c_str(),"wb")) {
+                    std::fwrite(grid.data(),bpp,96*54,f);
+                    std::fclose(f);
+                }
+            }
+            vmaDestroyBuffer(alloc,buf,mem);
+        });
+    }
+};
+Probe17 probe17;
+} // namespace
+
+void Rasterizer::ProbePass(const Pipeline* pipeline, bool indirect, bool before) {
+    auto& p=probe17;
+    if (!p.trace) return;
+    const bool cs=pipeline->IsCompute();
+    const auto* stage=cs ? &pipeline->GetStage(Shader::SwStage::Compute)
+                         : pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
+    const u64 shader=stage ? stage->pgm_hash : 0;
+    const auto& regs=Regs();
+    const bool blend=!cs && regs.blend_control[0].enable;
+    const bool quad=!cs && !indirect && regs.num_indices<=6;
+    if (before) {
+        ++p.event;
+        std::fprintf(p.trace,"#%u flip=%llu %s indirect=%d shader=%llx vs=%llx indices=%u blend=%d depth=%d\n",
+            p.event,(unsigned long long)(FrameCapture::FlipCount()-p.start),cs?"compute":"graphics",
+            int(indirect),(unsigned long long)shader,
+            cs?0ULL:(unsigned long long)pipeline->GetStage(Shader::SwStage::Vertex).pgm_hash,
+            cs?0u:u32(regs.num_indices),int(blend),cs?0:int(regs.depth_control.depth_enable));
+        if (blend) {
+            const auto& bc=regs.blend_control[0];
+            std::fprintf(p.trace,"  blend src=%u dst=%u op=%u\n",
+                         u32(bc.color_src_factor),u32(bc.color_dst_factor),u32(bc.color_func));
+        }
+        unsigned inputs=0;
+        for (auto id : bound_images) {
+            if (!id || inputs>=16) continue;
+            auto& im=texture_cache.GetImage(id);
+            if (im.info.size.width<320 || !im.backing) continue;
+            ++inputs;
+            if (quad && !im.binding.is_target && p.input<9 &&
+                im.backing->state.layout==vk::ImageLayout::eShaderReadOnlyOptimal) {
+                const u32 n=p.count;
+                p.Grid(instance,scheduler,im,"draw-input");
+                if (n!=p.count) ++p.input;
+            }
+            std::fprintf(p.trace,"  %s %llx %ux%u %s\n",im.binding.is_target?"target":
+                (im.backing->state.access_mask & vk::AccessFlagBits2::eShaderWrite)?"storage":"input",
+                (unsigned long long)im.info.guest_address,im.info.size.width,im.info.size.height,
+                vk::to_string(im.info.pixel_format).c_str());
+        }
+    }
+    if (cs) {
+        if (!before && p.compute<18) {
+            for (auto id : bound_images) {
+                if (!id) continue;
+                auto& im=texture_cache.GetImage(id);
+                if (!im.backing || !(im.backing->state.access_mask & vk::AccessFlagBits2::eShaderWrite)) continue;
+                const u32 n=p.count;
+                p.Grid(instance,scheduler,im,"compute-out");
+                if (p.count!=n) { ++p.compute; break; }
+            }
+        }
+        return;
+    }
+    if (!regs.color_buffers[0] || !cb_descs[0].first ||
+        std::find(bound_images.begin(),bound_images.end(),cb_descs[0].first)==bound_images.end()) return;
+    auto& im=texture_cache.GetImage(cb_descs[0].first);
+    const auto address=im.info.guest_address;
+    const bool screen=FrameCapture::IsDisplayBuffer(address);
+    const bool change=p.lastTarget!=address || p.lastShader!=shader;
+    if (change && (screen || quad || p.geometry<8) && (screen ? p.display<18 : p.count<46)) {
+        if (!before || (quad && blend)) {
+            const u32 n=p.count;
+            p.Grid(instance,scheduler,im,before?"pre-blend":screen?"display":"draw-out");
+            if (p.count!=n) {
+                if (screen) ++p.display;
+                else if (!quad) ++p.geometry;
+            }
+        }
+    }
+    if (!before) { p.lastTarget=address; p.lastShader=shader; }
+}
+
 
 static Shader::PushData MakeUserData(const AmdGpu::Regs& regs) {
     // TODO(roamic): Add support for multiple viewports and geometry shaders when ViewportIndex
@@ -1147,6 +1343,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
         draw_jitter = upscaler->Jitter();
     }
     UpdateDynamicState(pipeline, is_indexed);
+    if (probe17.trace) ProbePass(pipeline, false, true);
     MarkPass(pipeline, state);
     const auto zpass_query = predication.PrepareDrawQuery();
     const auto predicate_state = predication.CapturePredicate();
@@ -1193,6 +1390,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
             FrameCapture::Note(note);
         }
     }
+    if (probe17.trace) ProbePass(pipeline, false, false);
     DebugState.IncDrawCall();
 
     ResetBindings(false);
@@ -1290,6 +1488,7 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
         draw_jitter = upscaler->Jitter();
     }
     UpdateDynamicState(pipeline, is_indexed);
+    if (probe17.trace) ProbePass(pipeline, true, true);
     MarkPass(pipeline, state);
     const auto zpass_query = predication.PrepareDrawQuery();
     const auto predicate_state = predication.CapturePredicate();
@@ -1325,6 +1524,7 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
         }
         predication.EndDraw(cmdbuf, zpass_query, pred.predicated, predicate_state);
     });
+    if (probe17.trace) ProbePass(pipeline, true, false);
     DebugState.IncDrawCall();
 
     ResetBindings(false);
@@ -1386,6 +1586,7 @@ void Rasterizer::DispatchRecord(const ComputePipeline* pipeline, const DrawPredi
 
     scheduler.EndRendering();
     mark();
+    if (probe17.trace) ProbePass(pipeline, false, true);
     pipeline->BindResources(set_writes, push_data);
 
     const vk::Pipeline handle = pipeline->Handle();
@@ -1400,6 +1601,7 @@ void Rasterizer::DispatchRecord(const ComputePipeline* pipeline, const DrawPredi
         cmdbuf.dispatch(dim_x, dim_y, dim_z);
         predication.EndDraw(cmdbuf, std::nullopt, pred.predicated, predicate_state);
     });
+    if (probe17.trace) ProbePass(pipeline, false, false);
     DebugState.IncDispatch();
 
     ResetBindings(true);
@@ -1443,6 +1645,7 @@ void Rasterizer::DispatchIndirectRecord(const ComputePipeline* pipeline, VAddr a
     }
 
     scheduler.EndRendering();
+    if (probe17.trace) ProbePass(pipeline, true, true);
     pipeline->BindResources(set_writes, push_data);
 
     const vk::Pipeline handle = pipeline->Handle();
@@ -1455,6 +1658,7 @@ void Rasterizer::DispatchIndirectRecord(const ComputePipeline* pipeline, VAddr a
         cmdbuf.dispatchIndirect(args, args_offset);
         predication.EndDraw(cmdbuf, std::nullopt, pred.predicated, predicate_state);
     });
+    if (probe17.trace) ProbePass(pipeline, true, false);
     DebugState.IncDispatch();
 
     ResetBindings(true);
@@ -1599,6 +1803,7 @@ void Rasterizer::JoinBindHelper(void* context) {
 }
 
 bool Rasterizer::BindResources(const Pipeline* pipeline) {
+    probe17.Poll(scheduler);
     if (IsComputeImageCopy(pipeline) || IsComputeMetaClear(pipeline) ||
         IsComputeImageClear(pipeline)) {
         return false;

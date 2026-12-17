@@ -388,7 +388,7 @@ static void drop_range(uintptr_t start, uintptr_t end) {
     vma_erase(i,n);
 }
 /* GOW 01.35 requests a 472 GiB PRT aperture and suggests 0x9900000000
- * for worker stacks. Track the aperture in the guest VMA tree only. Its
+ * for worker stacks. Reserve the active slice on the host as well. Its
  * active pages include offsets through 0x3e86000000 at startup. Place
  * these below the 39-bit ceiling, above the 64 GiB arena. The Bachata
  * fixed page occupies a separate slice inside this sparse reservation. */
@@ -397,26 +397,52 @@ static void drop_range(uintptr_t start, uintptr_t end) {
 #define GOW_HOST_END UINT64_C(0x6000000000)
 #define GOW_SPARSE UINT64_MAX
 #ifndef _WIN32
-/* Probe the active streaming slice before returning the virtual aperture.
- * Android may already own a page near offset 0x3e86000000 (R7). The
- * actual page mappings still use NOREPLACE in case the layout changes. */
-static uintptr_t prt_base(uint64_t size, uint64_t alignment) {
-    uintptr_t first=find_free(GOW_PRT_BASE,size,alignment);
-    if (!first) return 0;
-    for (unsigned i=0;i<=12;++i) {
-        uintptr_t at=i ? GOW_PRT_BASE-i*UINT64_C(0x10000000) : first;
-        if (at%alignment || overlaps(at,at+size,0)) continue;
-        void *want=(void*)(at+UINT64_C(0x3dfa000000));
-        size_t span=UINT64_C(0x90000000);
-        void *p=mmap(want,span,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE|MAP_FIXED_NOREPLACE,-1,0);
-        if (p==MAP_FAILED) continue;
-        munmap(p,span);
-        if (p==want) return at;
+/* Reserve before returning the PRT base. The R16 collision at offset
+ * 0x3818800000 is outside the old temporary 0x3dfa000000 probe. No
+ * physical backing is committed until the guest installs each page.
+ * Only the middle VMA owns a host mapping. The two outer VMAs stay
+ * guest-only and still require NOREPLACE, even after a base change. */
+#define GOW_GUARD (UINT64_MAX-1)
+static uintptr_t reserve_prt(uint64_t size, uint64_t alignment) {
+    static const struct { uintptr_t lo, hi; } windows[]={
+        {0x2700000000ULL,0x4100000000ULL},
+        {0x3200000000ULL,0x4000000000ULL},
+        {0x3800000000ULL,0x3f00000000ULL},
+    };
+    const uintptr_t step=alignment>0x40000000ULL ? alignment : 0x40000000ULL;
+    unsigned conflicts=0;
+    for (size_t w=0;w<sizeof(windows)/sizeof(*windows);++w) {
+        size_t span=windows[w].hi-windows[w].lo;
+        for (uintptr_t at=align_up(GOW_PRT_BASE,alignment);
+             at>=GOW_PRT_BASE && at<=0x8000000000ULL-windows[w].hi;at+=step) {
+            if (overlaps(at,at+size,0)) continue;
+            uintptr_t start=at+windows[w].lo, end=start+span;
+            void *want=(void*)start;
+            void *got=mmap(want,span,PROT_NONE,
+                MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE|MAP_FIXED_NOREPLACE,-1,0);
+            if (got!=want) {
+                if (got!=MAP_FAILED) munmap(got,span);
+                ++conflicts;
+                continue;
+            }
+            size_t idx=vma_index(at), before=vma_count;
+            if (vma_insert(idx,(Vma){at,start,KIND_RESERVED,0,0,GOW_SPARSE,{0}}) ||
+                vma_insert(idx+1,(Vma){start,end,KIND_RESERVED,0,0,GOW_GUARD,{0}}) ||
+                vma_insert(idx+2,(Vma){end,at+size,KIND_RESERVED,0,0,GOW_SPARSE,{0}})) {
+                if (vma_count>before) vma_erase(idx,vma_count-before);
+                munmap(got,span);
+                return 0;
+            }
+            printf("GOW2018: PRT guard base=%p start=%p end=%p retries=%u\n",
+                   (void*)at,want,(void*)end,conflicts);
+            return at;
+        }
     }
-    return first;
+    fprintf(stderr,"GOW2018: PRT guard unavailable retries=%u\n",conflicts);
+    return 0;
 }
 #endif
-static uintptr_t prt_aperture=GOW_PRT_BASE;
+static uintptr_t prt_aperture;
 static int sparse_reservation(size_t i) {
     return i<vma_count && vmas[i].kind==KIND_RESERVED && vmas[i].phys==GOW_SPARSE;
 }
@@ -427,9 +453,8 @@ static int32_t place(void **inout, uint64_t size, int prot, int flags, uint64_t 
 #ifndef _WIN32
     if (!(flags & MAP_FIXED_FLAG)) {
         if (kind==KIND_RESERVED && size==GOW_PRT_SIZE) {
-            address=prt_base(size,alignment);
-            if (!address || vma_insert(vma_index(address),(Vma){address,address+size,
-                    KIND_RESERVED,0,0,GOW_SPARSE,{0}})) return NO_MEMORY;
+            address=reserve_prt(size,alignment);
+            if (!address) return NO_MEMORY;
             *inout=(void *)address;
             prt_aperture=address;
             printf("GOW2018: sparse PRT reservation %p, %" PRIu64 " bytes\n",*inout,size);
@@ -447,28 +472,39 @@ static int32_t place(void **inout, uint64_t size, int prot, int flags, uint64_t 
     }
 #ifndef _WIN32
     size_t vi=vma_index(address);
-    int sparse=sparse_reservation(vi) && vmas[vi].start<=address;
+    const int inside=vi<vma_count && vmas[vi].start<=address;
+    const int guarded=inside && vmas[vi].kind==KIND_RESERVED && vmas[vi].phys==GOW_GUARD;
+    const int aperture=prt_aperture && address>=prt_aperture && address-prt_aperture<GOW_PRT_SIZE;
+    // A released streaming page becomes a hole. Reclaim it only if still free.
+    const int sparse=(inside && sparse_reservation(vi)) || (aperture && !inside);
     /* Above the normal arena accept only unused sparse pages. Never
      * replace an Android mapping there, even on old kernels. */
-    uintptr_t limit=sparse ? UINT64_C(0x8000000000) : GOW_HOST_END;
+    uintptr_t limit=(sparse || guarded || aperture) ? UINT64_C(0x8000000000) : GOW_HOST_END;
     if (address>=limit || size>limit-address) {
         fprintf(stderr,"GOW2018: map exceeds host range %p size=%" PRIu64 "\n",(void*)address,size);
         return NO_MEMORY;
     }
+    if (guarded && (address+size>vmas[vi].end || kind==KIND_RESERVED)) return NO_MEMORY;
+    if (aperture && inside && !guarded && !sparse &&
+        !covered(address,address+size,0)) return NO_MEMORY;
     if (sparse) {
-        if (address+size>vmas[vi].end || kind==KIND_RESERVED) return NO_MEMORY;
+        if (kind==KIND_RESERVED || (inside ? address+size>vmas[vi].end :
+            (vi<vma_count && address+size>vmas[vi].start))) return NO_MEMORY;
         void *mapped=mmap((void*)address,size,host_prot(prot),MAP_SHARED|MAP_FIXED_NOREPLACE,pool_fd,(off_t)phys);
         if (mapped==MAP_FAILED) {
             fprintf(stderr,"GOW2018: sparse map rejected %p size=%" PRIu64 " errno=%d\n",(void*)address,size,errno);
             return NO_MEMORY;
         }
-        static unsigned prt_log_count;
-        if (prt_log_count++<4 || (address-prt_aperture)==UINT64_C(0x3e26000000))
-            printf("GOW2018: sparse mapping %p size=%" PRIu64 " offset=%#" PRIxPTR "\n",mapped,size,address-prt_aperture);
         if (mapped!=(void*)address) { munmap(mapped,size); return NO_MEMORY; }
-    } else
-#endif
+    } else if (host_map(address,size,host_prot(prot),kind==KIND_RESERVED,phys)) return NO_MEMORY;
+    if (guarded || sparse) {
+        static unsigned prt_log_count;
+        if (prt_log_count++<4 || (address-prt_aperture)==UINT64_C(0x3818800000))
+            printf("GOW2018: sparse mapping %p size=%" PRIu64 " offset=%#" PRIxPTR "\n",(void*)address,size,address-prt_aperture);
+    }
+#else
     if (host_map(address,size,host_prot(prot),kind==KIND_RESERVED,phys)) return NO_MEMORY;
+#endif
     void *mapped=(void *)address;
     drop_range(address,address+size);
     if (vma_insert(vma_index(address),(Vma){address,address+size,kind,prot,type,phys,{0}})) return NO_MEMORY;

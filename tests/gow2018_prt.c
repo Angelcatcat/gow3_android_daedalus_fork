@@ -35,6 +35,11 @@ static const struct { uintptr_t offset; size_t size; } requests[]={
 int main(void) {
     void *base=(void*)USER_MIN, *arena=(void*)0x1040000000ULL;
     assert(!reserve_range(&arena,1ULL<<36,MAP_FIXED_FLAG,PAGE));
+    // Reproduce the R16 host collision. The old temporary probe missed it.
+    void *busy=(void*)0x5918800000ULL;
+    assert(mmap(busy,180224,PROT_READ|PROT_WRITE,
+                MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE,-1,0)==busy);
+    *(int*)busy=163;
     assert(!reserve_range(&base,GOW_PRT_SIZE,MAP_NO_OVERWRITE,PAGE));
     assert(!set_prt(0,base,GOW_PRT_SIZE));
     int64_t phys=0;
@@ -43,6 +48,15 @@ int main(void) {
     assert(!direct_map(&fixed,65536,3,MAP_FIXED_FLAG,phys,PAGE));
     *(int*)fixed=42;
     phys+=65536;
+    BatchEntry e={.start=(char*)base+0x3818800000ULL,.length=180224,.offset=phys,.prot=3};
+    int done=0;
+    assert(e.start!=busy && !batch_map2(&e,1,&done,MAP_FIXED_FLAG) && done==1);
+    memset(e.start,42,e.length);
+    assert(*(int*)busy==163);
+    assert(!direct_unmap(e.start,e.length));
+    assert(!batch_map2(&e,1,&done,MAP_FIXED_FLAG) && done==1);
+    assert(*(unsigned char*)e.start==42);
+    phys+=e.length;
     int failed=0;
     for (size_t i=0;i<sizeof(requests)/sizeof(*requests);++i) {
         void *page=(char*)base+requests[i].offset;

@@ -27,5 +27,15 @@ fun main(args: Array<String>) {
         check(summary.contains("lastStage=shader processing frameReports=0 lastSrt=0x5a56eda4"))
         check(summary.contains("Last log line | GPU SetQueueReg"))
     }
+    val capture = File(logs, "gpu-capture").apply { mkdirs() }
+    File(capture, "1.raw").writeBytes(byteArrayOf(1, 2, 3))
+    log.writeText("GOW2018 profile: turnip=1\nGOW2018: PRT guard base=0x2100000000\n" +
+        "GOW2018: batch failure 0/1 address=0x5918800000\nHost fault (signal 11)\nExit 139\n")
+    LogArchive.pack(logs, zip)
+    ZipFile(zip).use { z ->
+        val summary = z.getInputStream(z.getEntry("logs/graphics-summary.txt")).bufferedReader().readText()
+        check(summary.contains("Host fault") && summary.contains("0x5918800000"))
+        check(z.getEntry("logs/gpu-capture/1.raw").size == 3L)
+    }
     println("PASS: graphics summary and full raw log")
 }

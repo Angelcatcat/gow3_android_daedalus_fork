@@ -258,6 +258,10 @@ static T ReadSrtWord(const u8* base, u32 offset) {
     sigjmp_buf recover;
     if (sigsetjmp(recover, 0)) {
         runtime_fault_recover = previous;
+        static std::atomic<unsigned> samples{};
+        if (samples.fetch_add(1,std::memory_order_relaxed)<48)
+            std::fprintf(stderr,"GOW2018 SRT fault: base=%p offset=%u bytes=%zu\n",
+                         static_cast<const void*>(base),offset,sizeof(T));
         GowGraphicsLog::srtFault.fetch_add(1, std::memory_order_relaxed);
         return 0;
     }

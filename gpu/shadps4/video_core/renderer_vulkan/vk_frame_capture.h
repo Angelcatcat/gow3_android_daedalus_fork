@@ -22,6 +22,7 @@ namespace Vulkan {
 class FrameCapture {
 public:
     /// VideoOut thread, per flip: frame boundary, presented buffer, trigger file check.
+    static u64 FlipCount() { return flips.load(std::memory_order_acquire); }
     static void OnFlip(VAddr presented_address);
 
     /// VideoOut: a display buffer the game registered. A pass drawing into one starts a frame

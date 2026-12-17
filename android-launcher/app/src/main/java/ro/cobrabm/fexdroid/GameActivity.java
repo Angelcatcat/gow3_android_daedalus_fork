@@ -287,6 +287,10 @@ public final class GameActivity extends Activity {
             closeDrawer();
         });
 
+        boolean capturePt="pt".equals(getResources().getConfiguration().getLocales().get(0).getLanguage());
+        menuItem("ic_settings",capturePt?"Capturar diagnóstico gráfico":"Capture GPU diagnostics",
+            capturePt?"Uma vez por execução · use Exportar logs depois":"Once per launch · export logs afterwards",
+            () -> requestGpuCapture(capturePt));
         menuItem("ic_settings",getString(com.gow3.android.R.string.log_export),null,() -> {
             exportLogs.exportFromGame();
         });
@@ -626,6 +630,47 @@ public final class GameActivity extends Activity {
             if (hasGame()) startPending(); else askGameFolder(false);
         } else error("God of War (2018) needs storage access to read the game folder.");
     }
+    private boolean gpuRequested;
+    private void captureNotice(String text) {
+        android.widget.Toast.makeText(this,text,android.widget.Toast.LENGTH_LONG).show();
+    }
+    private void requestGpuCapture(boolean pt) {
+        if (gpuRequested) {
+            captureNotice(pt?"Uma captura por execução. Exporte os logs.":"One capture per launch. Export logs.");
+            return;
+        }
+        File dir=new File(BASE,"logs/gpu-capture");
+        try {
+            if (!dir.isDirectory() && !dir.mkdirs()) throw new java.io.IOException();
+            File[] previous=dir.listFiles();
+            if (previous!=null) for (File f:previous) {
+                String name=f.getName();
+                if (name.matches("[0-9]+[.]raw|passes[.]txt|complete[.]txt|request") && !f.delete())
+                    throw new java.io.IOException();
+            }
+            if (!new File(dir,"request").createNewFile()) throw new java.io.IOException();
+            gpuRequested=true;
+            closeDrawer();
+            captureNotice(pt?"Capturando etapas da GPU…":"Capturing GPU passes…");
+            main.postDelayed(new Runnable() {
+                int checks;
+                @Override public void run() {
+                    if (isFinishing() || isDestroyed()) return;
+                    File result=new File(dir,"complete.txt");
+                    if (result.length()>0) {
+                        String[] grids=dir.list((folder,name)->name.endsWith(".raw"));
+                        int n=grids==null?0:grids.length;
+                        captureNotice(pt?"Captura concluída · "+n+" amostras. Exporte os logs.":
+                            "Capture complete · "+n+" samples. Export logs.");
+                    } else if (++checks<60) main.postDelayed(this,500);
+                    else captureNotice(pt?"Captura sem confirmação. Exporte os logs.":"Capture unconfirmed. Export logs.");
+                }
+            },500);
+        } catch (java.io.IOException e) {
+            captureNotice(pt?"Não foi possível iniciar a captura.":"Could not start capture.");
+        }
+    }
+
     private final com.gow3.android.data.LogManager exportLogs=new com.gow3.android.data.LogManager(this);
     @Override protected void onActivityResult(int code,int result,Intent data) {
         super.onActivityResult(code,result,data);

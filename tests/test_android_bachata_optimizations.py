@@ -37,6 +37,7 @@ class BachataOptimizationTests(unittest.TestCase):
         actual = cpp[start:end]
         source = r'''
 #include <atomic>
+#include "video_core/gow_graphics_log.h"
 #include <vector>
 #include <memory>
 #include <mutex>
@@ -71,7 +72,13 @@ void failing(const u32*, u32* flat) { ++calls; flat[16] = 999; std::raise(SIGSEG
 void working(const u32* data, u32* flat) { ++calls; flat[16] = data[4]; }
 int main() {
     using namespace Shader;
-    std::signal(SIGSEGV, [](int) { assert(runtime_fault_recover); siglongjmp(*runtime_fault_recover, 1); });
+    std::signal(SIGSEGV, [](int sig) {
+        assert(runtime_fault_recover);
+        // Match the signal mask restoration in src/probe.c.
+        sigset_t unblock; sigemptyset(&unblock); sigaddset(&unblock,sig);
+        pthread_sigmask(SIG_UNBLOCK,&unblock,nullptr);
+        siglongjmp(*runtime_fault_recover, 1);
+    });
     u32 data[32]{}, flat[32]{}; data[4] = 33;
     for (u32 i=0;i<32;++i) {
         data[i]=i+1;
@@ -92,6 +99,19 @@ int main() {
     RunSrtWalker(&stored, data, flat); assert(calls == 2 && flat[16] == 33);
     assert(runtime_fault_recover == &previous);
     assert(std::memcmp(SrtProgramCode(&stored), stored.words.data(), stored.words.size()*4) == 0);
+    // A transient inaccessible descriptor must not poison the next draw.
+    auto* page = static_cast<u32*>(mmap(nullptr,4096,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0));
+    assert(page != MAP_FAILED);
+    std::memcpy(data,&page,sizeof(page));
+    const u32 retry[]{SrtMagic,OpPushImm,0,OpCopyImm,0,16,OpPop,OpCopyImm,4,17,OpEnd};
+    RunSrtProgram(retry,data,flat);
+    assert(flat[16]==0 && flat[17]==33 && runtime_fault_recover==&previous);
+    assert(mprotect(page,4096,PROT_READ|PROT_WRITE)==0);
+    *page=77;
+    RunSrtProgram(retry,data,flat);
+    assert(flat[16]==77 && flat[17]==33 && runtime_fault_recover==&previous);
+    assert(GowGraphicsLog::srtFault==1);
+    assert(munmap(page,4096)==0);
     // Re-register the existing bytecode cache without executing ARM64 instructions on x86.
     auto loaded = RegisterWalkerCode(reinterpret_cast<const u8*>(stored.words.data()), stored.words.size()*4);
     assert(loaded.program && loaded.program->native);

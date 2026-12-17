@@ -3,6 +3,7 @@
 
 #include <unordered_map>
 #include <cstdio>
+#include "video_core/gow_graphics_log.h"
 #include <boost/container/flat_map.hpp>
 #include <cstring>
 #include <queue>
@@ -245,38 +246,44 @@ PFN_SrtWalker RegisterWalkerCode(const u8* ptr, size_t size) {
     return SrtWalker{result};
 }
 
-void RunSrtProgram(const u32* program, const u32* user_data, u32* flat) {
-    u32* const code = const_cast<u32*>(program);
+// Only walkers that failed native execution or lack native code take this path.
+// A bad address belongs to one invocation. Keep the shared bytecode immutable.
+template<class T>
+static T ReadSrtWord(const u8* base, u32 offset) {
+    if (!base) {
+        GowGraphicsLog::srtNull.fetch_add(1, std::memory_order_relaxed);
+        return 0;
+    }
     sigjmp_buf* const previous = runtime_fault_recover;
     sigjmp_buf recover;
-    u32* volatile faulted = nullptr;
     if (sigsetjmp(recover, 0)) {
-        __atomic_fetch_or(faulted, OpZeroed, __ATOMIC_RELAXED);
-        LOG_WARNING(Render_Recompiler, "SRT walker load faulted; using zero");
+        runtime_fault_recover = previous;
+        GowGraphicsLog::srtFault.fetch_add(1, std::memory_order_relaxed);
+        return 0;
     }
     runtime_fault_recover = &recover;
+    T word{};
+    std::memcpy(&word, base + offset, sizeof(word));
+    runtime_fault_recover = previous;
+    return word;
+}
+
+void RunSrtProgram(const u32* code, const u32* user_data, u32* flat) {
+    GowGraphicsLog::srtRuns.fetch_add(1, std::memory_order_relaxed);
     const u8* stack[MaxDepth];
     u32 values[MaxValues];
     u32 depth = 0, count = 0;
     const u8* pointer = reinterpret_cast<const u8*>(user_data);
 
     for (u32 pc = 1;;) {
-        u32* const at = &code[pc++];
-        const u32 word = __atomic_load_n(at, __ATOMIC_RELAXED);
-        const u32 op = word & ~OpZeroed;
-        const bool zeroed = (word & OpZeroed) != 0;
+        const u32 op = code[pc++] & ~OpZeroed;
         switch (op) {
         case OpEnd:
-            runtime_fault_recover = previous;
             return;
         case OpPushImm:
         case OpPushDyn: {
             const u32 offset = (op == OpPushImm ? code[pc++] : values[--count]) << 2;
-            u64 next = 0;
-            if (!zeroed) {
-                faulted = at;
-                std::memcpy(&next, pointer + offset, sizeof(next));
-            }
+            const u64 next = ReadSrtWord<u64>(pointer, offset);
             stack[depth++] = pointer;
             pointer = reinterpret_cast<const u8*>(next & 0xFFFFFFFFFFFFull);
             break;
@@ -287,11 +294,7 @@ void RunSrtProgram(const u32* program, const u32* user_data, u32* flat) {
         case OpCopyImm:
         case OpCopyDyn: {
             const u32 offset = (op == OpCopyImm ? code[pc++] : values[--count]) << 2;
-            u32 value = 0;
-            if (!zeroed) {
-                faulted = at;
-                std::memcpy(&value, pointer + offset, sizeof(value));
-            }
+            const u32 value = ReadSrtWord<u32>(pointer, offset);
             flat[code[pc++]] = value;
             break;
         }

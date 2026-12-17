@@ -60,7 +60,7 @@ internal object LogArchive {
                 line.startsWith("Guest fault") || line.startsWith("STOP:") -> lastStage = "runtime fault or stop"
             }
             when {
-                line.startsWith("GOW2018 GPU: dynamic constants=") || line.startsWith("GOW2018 profile:") -> {
+                line.startsWith("GOW2018 DMA:") || line.startsWith("GOW2018 GPU: dynamic constants=") || line.startsWith("GOW2018 profile:") -> {
                     seen = true
                     header.add(line.take(300))
                 }

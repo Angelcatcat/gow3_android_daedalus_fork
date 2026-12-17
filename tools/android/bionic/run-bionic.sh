@@ -41,7 +41,18 @@ export GOW3_PRESENT_SOCKET="$base/present.sock"
 export GOW3_READBACK_LINEAR=1 GOW3_READBACKS=1
 export GOW2018_SHADER_TABLES=1
 if [ "$(setting gow2018_shader_tables)" = 0 ]; then export GOW2018_SHADER_TABLES=0; fi
-echo "GOW2018 profile: shaderTables=$GOW2018_SHADER_TABLES readbacks=$GOW3_READBACKS TU_DEBUG=${TU_DEBUG:-unset} orderedSplit=0"
+case "$turnip" in
+ gen8|adreno7xx) use_tu=1 ;;
+ custom) case "$custom" in *libvulkan_freedreno*.so|*turnip*.so) use_tu=1 ;; *) use_tu=0 ;; esac ;;
+ *) use_tu=0 ;;
+esac
+if [ "$use_tu" = 1 ] && [ "$(setting gow2018_depth_fix)" != 0 ]; then
+ case ",${TU_DEBUG:-}," in
+  *,nolrz,*) ;;
+  *) export TU_DEBUG="${TU_DEBUG:+$TU_DEBUG,}nolrz" ;;
+ esac
+fi
+echo "GOW2018 profile: turnip=$use_tu shaderTables=$GOW2018_SHADER_TABLES readbacks=$GOW3_READBACKS TU_DEBUG=${TU_DEBUG:-unset} orderedSplit=0"
 export GOW3_DIRECT_MEMORY_ACCESS="$(setting gow2018_dma)"
 export GOW3_DIRECT_MEMORY_ACCESS="${GOW3_DIRECT_MEMORY_ACCESS:-1}"
 export GOW3_COPY_GPU_BUFFERS=1

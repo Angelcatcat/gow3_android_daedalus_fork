@@ -45,11 +45,10 @@ echo 'GOW2018 stability: serial pipeline warmup before gameplay'
 export GOW2018_FILTER_ALPHA=1 GOW2018_FILTER_ADD=1
 if [ "$(setting gow2018_filter_alpha)" = 0 ]; then export GOW2018_FILTER_ALPHA=0; fi
 if [ "$(setting gow2018_filter_add)" = 0 ]; then export GOW2018_FILTER_ADD=0; fi
-export GOW2018_BATCH_BUFFERS=1 GOW2018_FAST_WRITES=0
-if [ "$(setting gow2018_fast_writes)" = 1 ]; then export GOW2018_FAST_WRITES=1; fi
+export GOW2018_BATCH_BUFFERS=1
 export GOW2018_INLINE_CONSTANTS=1
 if [ "$(setting gow2018_inline_constants)" = 0 ]; then export GOW2018_INLINE_CONSTANTS=0; fi
-echo "GOW2018 buffers policy: adaptive=1 fastWrites=$GOW2018_FAST_WRITES inline=$GOW2018_INLINE_CONSTANTS"
+echo "GOW2018 buffers policy: adaptive=1 fastWrites=0 extraKiB=192 inline=$GOW2018_INLINE_CONSTANTS"
 export GOW2018_FILTER_GEOMETRY=1 GOW3_DEFERRED_READBACK=1 GOW2018_WAIT_SITES=1
 if [ "$(setting gow2018_filter_geometry)" = 0 ]; then export GOW2018_FILTER_GEOMETRY=0; fi
 if [ "$(setting gow2018_defer)" = 0 ]; then export GOW3_DEFERRED_READBACK=0; fi

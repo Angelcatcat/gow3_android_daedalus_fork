@@ -407,14 +407,20 @@ static uintptr_t guard_start, guard_end;
 static uintptr_t early_base, early_lo, early_hi;
 void runtime_memory_reserve(void) {
     if (early_base || guard_start) return;
-    // R22: both faults were below +0x2700000000. Stay clear of the
-    // independent fixed 64 KiB page at 0x4f80000000 when possible.
+    // Keep 0x4f80000000 available for the independent fixed page.
+    // Try shorter windows before guest_cpu_init fragments the address space.
     const uintptr_t ranges[][2]={{0x2400000000ULL,0x4400000000ULL},
                                  {0x2600000000ULL,0x4300000000ULL},
-                                 {0x2600000000ULL,0x4200000000ULL}};
+                                 {0x2600000000ULL,0x4210000000ULL},
+                                 {0x2600000000ULL,0x4200000000ULL},
+                                 {0x2ff0000000ULL,0x4300000000ULL},
+                                 {0x2ff0000000ULL,0x4210000000ULL},
+                                 {0x3400000000ULL,0x4210000000ULL},
+                                 {0x35c0000000ULL,0x3f00000000ULL}};
     for (unsigned w=0;w<sizeof(ranges)/sizeof(ranges[0]);w++) {
         const uintptr_t lo=ranges[w][0], hi=ranges[w][1];
-        for (uintptr_t base=0x2c00000000ULL;base+hi<=0x8000000000ULL;base+=0x40000000ULL) {
+        const uintptr_t first=lo>=0x2ff0000000ULL ? GOW_PRT_BASE : 0x2c00000000ULL;
+        for (uintptr_t base=first;base+hi<=0x8000000000ULL;base+=0x10000000ULL) {
             void *want=(void*)(base+lo);
             void *got=mmap(want,hi-lo,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS|
                            MAP_NORESERVE|MAP_FIXED_NOREPLACE,-1,0);
@@ -446,10 +452,14 @@ static uintptr_t reserve_prt(uint64_t size, uint64_t alignment) {
         {0x3000000000ULL,0x4300000000ULL},
         {0x3100000000ULL,0x4200000000ULL},
         {0x3200000000ULL,0x4300000000ULL},
-        {0x3800000000ULL,0x4200000000ULL},
+        // R24: both crashes rejected the same 131 tiles between
+        // +0x35ce140000 and +0x3730140000. Every fallback must own them.
+        {0x3400000000ULL,0x4210000000ULL},
         {0x2700000000ULL,0x4100000000ULL},
         {0x3200000000ULL,0x4000000000ULL},
-        {0x3800000000ULL,0x3f00000000ULL},
+        {0x35c0000000ULL,0x4000000000ULL},
+        {0x35c0000000ULL,0x3f00000000ULL},
+        {0x35c0000000ULL,0x3e40000000ULL},
     };
     const uintptr_t step=alignment>0x10000000ULL ? alignment : 0x10000000ULL;
     unsigned conflicts=0;
@@ -465,6 +475,7 @@ static uintptr_t reserve_prt(uint64_t size, uint64_t alignment) {
              at>=GOW_PRT_BASE && at<=0x8000000000ULL-windows[w].hi;at+=step) {
             if (overlaps(at,at+size,0)) continue;
             uintptr_t start=at+windows[w].lo, end=start+span;
+            if (start<=0x4f80000000ULL && end>0x4f80000000ULL) continue;
             void *want=(void*)start;
             void *got=!w ? want : mmap(want,span,PROT_NONE,
                 MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE|MAP_FIXED_NOREPLACE,-1,0);
@@ -542,7 +553,9 @@ static int32_t place(void **inout, uint64_t size, int prot, int flags, uint64_t 
             (vi<vma_count && address+size>vmas[vi].start))) return NO_MEMORY;
         void *mapped=mmap((void*)address,size,host_prot(prot),MAP_SHARED|MAP_FIXED_NOREPLACE,pool_fd,(off_t)phys);
         if (mapped==MAP_FAILED) {
-            fprintf(stderr,"GOW2018: sparse map rejected %p size=%" PRIu64 " errno=%d\n",(void*)address,size,errno);
+            fprintf(stderr,"GOW2018: sparse map rejected %p size=%" PRIu64
+                    " errno=%d offset=%#" PRIxPTR " guard=[%p,%p)\n",
+                    (void*)address,size,errno,address-prt_aperture,(void*)guard_start,(void*)guard_end);
             return NO_MEMORY;
         }
         if (mapped!=(void*)address) { munmap(mapped,size); return NO_MEMORY; }

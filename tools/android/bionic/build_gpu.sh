@@ -39,3 +39,19 @@ if [[ ${1:-} == --configure-only ]]; then exit 0; fi
 cmake --build "$build" --target gow3gpu --parallel "${GOW3_JOBS:-2}" -- -k 0
 mkdir -p "$out/lib"
 cp "$build/libgow3gpu.so" "$out/lib/"
+
+# Keep the serial library intact. Recompile only affected objects for the
+# optional parallel renderer and restore the checkout even on build failure.
+(
+    variant=tools/android/bionic/gow2018-parallel.patch
+    git apply --check "$variant"
+    git apply "$variant"
+    trap 'git apply -R "$variant"' EXIT
+    cmake --build "$build" --target gow3gpu --parallel "${GOW3_JOBS:-2}" -- -k 0
+    mkdir -p "$out/parallel"
+    cp "$build/libgow3gpu.so" "$out/parallel/"
+    if cmp -s "$out/lib/libgow3gpu.so" "$out/parallel/libgow3gpu.so"; then
+        echo "Parallel GPU rebuild produced an identical binary" >&2
+        exit 1
+    fi
+)

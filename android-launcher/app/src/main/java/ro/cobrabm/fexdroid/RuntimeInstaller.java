@@ -68,6 +68,7 @@ public final class RuntimeInstaller {
                     "gow3port/arm64/bin/gow3-prepare", "gow3port/arm64/bin/kgsl-chip-id",
                     "gow3port/arm64/bin/orbis-pkg-util", "gow3port/arm64/python/bin/python3.13"}) requireExecutable(root,relative);
             for (String relative : new String[]{"gow3port/arm64/lib/libgow3cpu.so", "gow3port/arm64/lib/libgow3gpu.so",
+                    "gow3port/arm64/parallel/libgow3gpu.so",
                     "gow3port/arm64/lib/libgow3present.so", "gow3port/arm64/lib/libc++_shared.so",
                     "gow3port/arm64/python/lib/libpython3.13.so", "gow3port/arm64/drivers/gen8/libvulkan_freedreno.so",
                     "runtime-manifest.json"})

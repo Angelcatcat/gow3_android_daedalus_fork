@@ -55,16 +55,15 @@ internal fun ModsScreen() {
         Text(tr("Os filtros podem ocultar partículas. Reinicie o jogo após alterar.",
             "Filters may hide particles. Restart the game after changes."), color=colors.textMuted)
         Toggle(tr("Leitura antecipada de buffers", "Buffer prefetch"),
-            ini["gow2018_prefetch"] != "0" && ini["gow2018_experimental_parallel"] != "1") {
-            save(if (it) mapOf("gow2018_prefetch" to "1", "gow2018_experimental_parallel" to "0")
-                 else mapOf("gow2018_prefetch" to "0"))
+            ini["gow2018_prefetch"] != "0") {
+            save(mapOf("gow2018_prefetch" to if(it) "1" else "0"))
         }
-        Toggle(tr("Preparação paralela de desenhos (experimental)", "Parallel draw preparation (experimental)"),
+        Toggle(tr("Otimizações paralelas R28 + R29", "R28 + R29 parallel optimizations"),
             ini["gow2018_experimental_parallel"] == "1") {
             save(mapOf("gow2018_experimental_parallel" to if(it) "1" else "0"))
         }
-        Text(tr("Perfil R26 recomendado com leitura antecipada ativa e modo paralelo desligado. O modo paralelo pausa a leitura antecipada. Reinicie o jogo após alterar.",
-            "Recommended R26 settings are prefetch on and parallel mode off. Parallel mode pauses prefetch. Restart after changing."), color=colors.textMuted)
+        Text(tr("Desligado usa a GPU da R26. Ative para testar desenhos e cópias em paralelo com leituras prioritárias. Reinicie o jogo após alterar.",
+            "Off uses the R26 renderer. Enable to test parallel draws and uploads with priority readbacks. Restart the game after changing."), color=colors.textMuted)
         Toggle(tr("Cópia direta de constantes pequenas", "Direct copy of small constants"), ini["gow2018_inline_constants"] != "0") {
             save(mapOf("gow2018_inline_constants" to if(it) "1" else "0"))
         }

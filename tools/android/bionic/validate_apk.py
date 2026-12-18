@@ -28,6 +28,7 @@ def validate_payload(payload, expected_hash):
         required = ['runtime-manifest.json','gow3port/run-bionic.sh',
                     'gow3port/arm64/bin/gow3-probe','gow3port/arm64/bin/gow3-prepare',
                     'gow3port/arm64/bin/orbis-pkg-util','gow3port/arm64/bin/kgsl-chip-id',
+                    'gow3port/arm64/parallel/libgow3gpu.so',
                     'gow3port/arm64/lib/libgow3cpu.so','gow3port/arm64/lib/libgow3gpu.so',
                     'gow3port/arm64/lib/libgow3present.so','gow3port/arm64/lib/libc++_shared.so',
                     'gow3port/arm64/python/bin/python3.13',
@@ -60,7 +61,7 @@ def main():
     a=p.parse_args()
     badging=subprocess.check_output([a.aapt,'dump','badging',str(a.apk)],text=True)
     for expected in ["name='com.daedalus.gow2018'","sdkVersion:'30'","targetSdkVersion:'28'",
-                     "native-code: 'arm64-v8a'","versionName='0.1.0-r30-bionic'"]:
+                     "native-code: 'arm64-v8a'","versionName='0.1.0-r31-bionic'"]:
         if expected not in badging:raise ValueError('APK identity mismatch: '+expected)
     with zipfile.ZipFile(a.apk) as apk:
         apk.getinfo('lib/arm64-v8a/libgow3present.so')

@@ -29,6 +29,7 @@ def main():
         (base/'logs').mkdir()
         for directory,names in {
             'bin':['gow3-probe','gow3-prepare','kgsl-chip-id','orbis-pkg-util'],
+            'parallel':['libgow3gpu.so'],
             'lib':['libgow3cpu.so','libgow3gpu.so','libgow3present.so','libc++_shared.so']}.items():
             (runtime/directory).mkdir(parents=True)
             for name in names:shutil.copy2(source/directory/name,runtime/directory/name)
@@ -70,7 +71,7 @@ def main():
         shutil.copy2(runtime/'lib/libgow3present.so',jni/'libgow3present.so')
         manifest={'schema':1,'runtime_backend':'bionic','application_id':'com.daedalus.gow2018',
                   'java_package':'ro.cobrabm.fexdroid','runtime_name':'daedalus-gow2018-bionic-0.1.0',
-                  'version':'0.1.0-r30-bionic','min_api':30,
+                  'version':'0.1.0-r31-bionic','min_api':30,
                   'driver':json.loads((ROOT/'tools/android/bionic/driver.json').read_text()),
                   'adreno7xx_driver':json.loads((ROOT/'tools/android/bionic/driver-adreno7xx.json').read_text())}
         (stage/'runtime-manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')

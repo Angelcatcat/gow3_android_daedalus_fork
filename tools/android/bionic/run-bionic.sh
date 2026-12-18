@@ -50,8 +50,14 @@ export GOW2018_INLINE_CONSTANTS=1
 if [ "$(setting gow2018_inline_constants)" = 0 ]; then export GOW2018_INLINE_CONSTANTS=0; fi
 export GOW2018_PREFETCH=1 GOW3_DRAW_PIPE=0
 if [ "$(setting gow2018_prefetch)" = 0 ]; then export GOW2018_PREFETCH=0; fi
-if [ "$(setting gow2018_experimental_parallel)" = 1 ]; then export GOW3_DRAW_PIPE=1 GOW2018_PREFETCH=0; fi
-echo "GOW2018 buffers policy: prefetch=$GOW2018_PREFETCH parallel=$GOW3_DRAW_PIPE extraKiB=192 inline=$GOW2018_INLINE_CONSTANTS renderer=R26"
+renderer=R26
+if [ "$(setting gow2018_experimental_parallel)" = 1 ]; then
+    [ -r "$runtime/parallel/libgow3gpu.so" ] || { echo 'Missing parallel renderer' >&2; exit 2; }
+    export LD_LIBRARY_PATH="$runtime/parallel:$LD_LIBRARY_PATH"
+    export GOW3_DRAW_PIPE=1
+    renderer=R26+R28+R29
+fi
+echo "GOW2018 buffers policy: prefetch=$GOW2018_PREFETCH parallel=$GOW3_DRAW_PIPE extraKiB=192 inline=$GOW2018_INLINE_CONSTANTS renderer=$renderer"
 export GOW2018_FILTER_GEOMETRY=1 GOW3_DEFERRED_READBACK=1 GOW2018_WAIT_SITES=1
 if [ "$(setting gow2018_filter_geometry)" = 0 ]; then export GOW2018_FILTER_GEOMETRY=0; fi
 if [ "$(setting gow2018_defer)" = 0 ]; then export GOW3_DEFERRED_READBACK=0; fi

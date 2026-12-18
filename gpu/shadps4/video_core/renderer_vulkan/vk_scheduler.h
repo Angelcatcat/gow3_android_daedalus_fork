@@ -701,7 +701,6 @@ public:
 
     /// Ends current rendering scope.
     void EndRendering();
-    bool InRenderingScope() const noexcept { return is_rendering; }
 
     /// Sets a function to be called on every scheduler submission.
     void SetSubmitCallback(SubmitFunc&& on_submit) {

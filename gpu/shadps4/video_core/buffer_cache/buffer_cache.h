@@ -112,8 +112,6 @@ public:
     /// Processes the fault buffer.
     void ProcessFaultBuffer();
     void RecordEarlyReadbacks();
-    void SubmitUrgentReadback();
-    void ResetReadbackBudget();
 
     /// Synchronizes all buffers needed for DMA.
     void SynchronizeDmaBuffers();
@@ -173,7 +171,6 @@ private:
     StreamBuffer stream_buffer;
     Buffer gds_buffer;
     RangeSet gpu_modified_ranges;
-    bool OwnsReadbackQueue() const;
     struct Early;
     std::unique_ptr<Early> early;
 

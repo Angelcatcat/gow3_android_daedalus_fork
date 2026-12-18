@@ -21,7 +21,6 @@
 #include "video_core/buffer_cache/buffer.h"
 #include "video_core/buffer_cache/buffer_cache.h"
 #include "video_core/buffer_cache/memory_tracker.h"
-#include "video_core/renderer_vulkan/vk_draw_pipe.h"
 #include "video_core/renderer_vulkan/vk_graphics_pipeline.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
@@ -56,9 +55,8 @@ std::optional<u32> FindMemoryType(const vk::PhysicalDeviceMemoryProperties& prop
     return std::nullopt;
 }
 
-// The recorder invalidates tickets when it writes a buffer. Stage A only
-// submits speculative copies after the recorder has drained. Guest mapping
-// notifications invalidate tickets through the atomic map epoch.
+// Only the GPU command thread touches tickets. Mapping notifications can
+// arrive on a guest thread and invalidate them through the atomic map epoch.
 struct BufferCache::Early {
     static constexpr u64 Window = 512_KB;
     static constexpr unsigned Count = 12;
@@ -73,7 +71,6 @@ struct BufferCache::Early {
         VAddr base{};
         u64 demand{};
         bool queued{};
-        u64 blocked{};
     };
     std::array<Hot, 2048> hot{};
     std::array<Ticket, Count> tickets{};
@@ -81,10 +78,6 @@ struct BufferCache::Early {
     std::atomic<u64> epoch{1};
     unsigned cursor{}, issued{}, used{};
     u64 cooldown{};
-    bool split{};
-    unsigned trials{}, successes{};
-    u64 pause_until{};
-    u64 split_tick{};
     Buffer storage;
 
     explicit Early(const Vulkan::Instance& instance)
@@ -94,7 +87,7 @@ struct BufferCache::Early {
     Hot& Entry(VAddr base) { return hot[(base / Window) % hot.size()]; }
     void Demand(VAddr base, u64 tick) {
         auto& h = Entry(base);
-        h = {base, tick, false, h.base == base ? h.blocked : 0};
+        h = {base, tick, false};
     }
     void Changed(VAddr addr, u64 size, u64 tick, bool written) {
         if (!size) return;
@@ -111,8 +104,7 @@ struct BufferCache::Early {
             if (h.base != base || !h.demand || tick - h.demand > 512 || h.queued) continue;
             if (pending.size() >= 64) break;
             h.queued = true;
-            if (h.blocked && tick - h.blocked <= 128) pending.push_front(base);
-            else pending.push_back(base);
+            pending.push_back(base);
         }
     }
     Ticket* Find(const Buffer* arena, VAddr base, u64 tick) {
@@ -124,45 +116,9 @@ struct BufferCache::Early {
     }
 };
 
-void BufferCache::ResetReadbackBudget() {
-    if (early) early->split = false;
-}
-
-// Submit once at an existing end-of-pipe boundary for recently blocking
-// windows. Never split an open render pass or wait for a staging slot.
-void BufferCache::SubmitUrgentReadback() {
-    if (!early || !OwnsReadbackQueue() || early->split || early->pending.empty() ||
-        scheduler.InRenderingScope()) return;
-    auto& e = *early;
-    const u64 tick = scheduler.CurrentTick();
-    if (tick < e.pause_until || tick < e.cooldown) return;
-    const auto base = e.pending.front();
-    const auto& h = e.Entry(base);
-    if (h.base != base || !h.queued || !h.blocked || tick - h.blocked > 128) return;
-    if (e.trials >= 32) {
-        if (e.successes < 16) e.pause_until = tick + 512;
-        e.trials = e.successes = 0;
-        if (tick < e.pause_until) return;
-    }
-    const auto before = e.cursor;
-    RecordEarlyReadbacks();
-    if (before == e.cursor) return;
-    e.split = true;
-    ++e.trials;
-    e.split_tick = tick;
-    GowGraphicsLog::earlySplits.fetch_add(1, std::memory_order_relaxed);
-    scheduler.Flush();
-}
-
-bool BufferCache::OwnsReadbackQueue() const {
-    // Never inspect Stage A's non-atomic producer cursor on the recorder.
-    if (Vulkan::DrawPipe::OnStageB()) return true;
-    return std::this_thread::get_id() == liverpool->GetGpuCommandProcessorThread() &&
-           rasterizer.DrawPipeIdle();
-}
-
 void BufferCache::RecordEarlyReadbacks() {
-    if (!early || !OwnsReadbackQueue() || early->pending.empty()) return;
+    if (!early || early->pending.empty() ||
+        std::this_thread::get_id() != liverpool->GetGpuCommandProcessorThread()) return;
     auto& e = *early;
     const u64 tick = scheduler.CurrentTick();
     if (tick < e.cooldown) return;
@@ -279,6 +235,7 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
     auto* faults = GetFaultBuffer();
     runtime.FillBuffer(faults, 0u, faults->SizeBytes(), 0u);
     if (EmulatorSettingsImpl::Flag("GOW2018_PREFETCH", false) &&
+        !EmulatorSettingsImpl::Flag("GOW3_DRAW_PIPE", false) &&
         EmulatorSettings.GetReadbacksMode() == GpuReadbacksMode::Relaxed) {
         early = std::make_unique<Early>(instance);
         if (early->storage.mapped_data.empty()) {
@@ -339,21 +296,12 @@ void BufferCache::RunGuestCopy(const Gow3Copy::Item& item) {
 void BufferCache::SmallGuestCopy(const Gow3Copy::Item& item) {
     // Tiny read-only stream constants have their own reserved slice. Copy
     // immediately to avoid queuing a recorder callback and waiting at a fence.
-    // Medium staging copies go to the existing host copy pool below.
+    // Keep staging uploads and larger copies on the original path.
     static const bool direct = EmulatorSettingsImpl::Flag("GOW2018_INLINE_CONSTANTS", false);
-    if (direct && item.size <= 1024 &&
+    if (direct && item.size <= 256 &&
         item.extra == reinterpret_cast<u64>(static_cast<Buffer*>(&stream_buffer))) {
         item.run(item);
         GowGraphicsLog::inlineCopies.fetch_add(1, std::memory_order_relaxed);
-        return;
-    }
-    // A large staging memcpy on the Vulkan recorder stalls every command
-    // behind it. Submit independently, keeping WaitHostCopies/WaitAsync
-    // at the same fence and submission points. Never defer into a TLS batch.
-    if (direct && item.size >= 128_KB && Gow3Copy::Enabled() &&
-        item.extra != reinterpret_cast<u64>(static_cast<Buffer*>(&stream_buffer))) {
-        Gow3Copy::Async([item] { item.run(item); });
-        GowGraphicsLog::workerBytes.fetch_add(item.size, std::memory_order_relaxed);
         return;
     }
     if (scheduler.IsRecordingDeferred() && !Gow3Toggle::Disabled(Gow3Toggle::PoolSmallCopies)) {
@@ -465,9 +413,7 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
                 [](const auto& a, const auto& b) {
                     return a.srcOffset == b.srcOffset && a.size == b.size;
                 })) {
-            const bool ready = scheduler.IsFree(t->tick);
-            if (!ready) {
-                early->Entry(device_addr).blocked = scheduler.CurrentTick();
+            if (!scheduler.IsFree(t->tick)) {
                 GowGraphicsLog::earlyWaits.fetch_add(1, std::memory_order_relaxed);
                 scheduler.Wait(t->tick);
             }
@@ -485,11 +431,6 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
                     }
                 }
                 if (landed) {
-                    if (ready && early->split_tick == t->tick) {
-                        ++early->successes;
-                        early->split_tick = 0;
-                        GowGraphicsLog::splitReady.fetch_add(1, std::memory_order_relaxed);
-                    }
                     ++early->used;
                     GowGraphicsLog::earlyHits.fetch_add(1, std::memory_order_relaxed);
                     memory_tracker->UnmarkRegionAsGpuModified(device_addr, size);

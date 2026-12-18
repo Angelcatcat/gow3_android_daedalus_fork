@@ -300,6 +300,35 @@ bool PipelinedOpcode(PM4ItOpcode opcode) {
 } // namespace
 
 namespace {
+// A ReleaseMem that only stores a known label can follow its producer on
+// the recorder. Do not move interrupts, counters or GDS reads to that thread.
+struct ComputeLabel {
+    VAddr address;
+    u64 value;
+    u32 bytes;
+};
+
+bool IsSimpleLabel(const PM4CmdReleaseMem& packet) {
+    const auto sel = packet.data_sel.Value();
+    if (packet.int_sel.Value() != InterruptSelect::None ||
+        (sel != DataSelect::Data32Low && sel != DataSelect::Data64)) return false;
+    const auto addr = packet.Address<VAddr>();
+    return addr && !(addr & (sel == DataSelect::Data64 ? 7u : 3u));
+}
+
+void WriteComputeLabel(Vulkan::Rasterizer& rasterizer, const u8* data) {
+    ComputeLabel label{};
+    std::memcpy(&label, data, sizeof(label));
+    rasterizer.WaitHostCopies();
+    rasterizer.WaitDeferredSignals();
+    rasterizer.ProcessDownloadImages();
+    auto* dst = reinterpret_cast<void*>(label.address);
+    Gow3WriteLog::Note(label.address, &label.value, label.bytes, Gow3WriteLog::Fence);
+    if (!Core::Memory::Instance()->TryWriteBacking(dst, &label.value, label.bytes)) {
+        std::memcpy(dst, &label.value, label.bytes);
+    }
+}
+
 void SignalEop(const PM4CmdEventWriteEop& eop) {
     eop.SignalFence(
         [](void* address, u64 data, u32 num_bytes) {
@@ -330,6 +359,8 @@ void RunEventWriteEop(Vulkan::Rasterizer& rasterizer, const u8* data) {
     } else if (Vulkan::DrawPipe::OnStageB() && !Gow3Toggle::Disabled(Gow3Toggle::RecorderFences)) {
         // The draw recording thread does not wait: the Vulkan recording thread signals the
         // fence after the copies queued before it.
+        // Stage B owns the caches while executing this ordered task.
+        rasterizer.GetBufferCache().SubmitUrgentReadback();
         rasterizer.SignalAfterHostCopies([eop] { SignalEop(eop); });
     } else {
         // Labels are written in order: not before the ones deferred to the recording thread.
@@ -1545,8 +1576,13 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
         // Decide after reconstructing a packet split at the ring boundary.
         // The recorder consumes register snapshots. Direct and indirect
         // dispatches enqueue snapshots or drain themselves on the serial path.
-        // Memory operations and unrecognized commands retain the original fence.
-        if (rasterizer && !rasterizer->DrawPipeIdle()) {
+        // Own the label bytes before the guest can reuse the command ring.
+        // All other memory operations retain the original synchronization.
+        const bool queued_label = opcode == PM4ItOpcode::ReleaseMem && rasterizer &&
+            !rasterizer->DrawPipeIdle() &&
+            (header->type3.NumWords() + 1) * sizeof(u32) >= sizeof(PM4CmdReleaseMem) &&
+            IsSimpleLabel(*reinterpret_cast<const PM4CmdReleaseMem*>(header));
+        if (rasterizer && !queued_label && !rasterizer->DrawPipeIdle()) {
             switch (opcode) {
             case PM4ItOpcode::Nop:
             case PM4ItOpcode::AcquireMem:
@@ -1758,6 +1794,15 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
         case PM4ItOpcode::WaitRegMem: {
             const auto* wait_reg_mem = reinterpret_cast<const PM4CmdWaitRegMem*>(header);
             ASSERT(wait_reg_mem->engine.Value() == PM4CmdWaitRegMem::Engine::Me);
+            // Do not accept a stale value still in memory while an ordered
+            // label targeting the same address is waiting on the recorder.
+            if (rasterizer && !rasterizer->DrawPipeIdle() &&
+                wait_reg_mem->mem_space.Value() == PM4CmdWaitRegMem::MemSpace::Memory) {
+                u32 pending{};
+                if (PendingFenceValue(wait_reg_mem->Address<VAddr>(), pending)) {
+                    rasterizer->DrainDrawPipe(static_cast<u32>(opcode));
+                }
+            }
             while (!wait_reg_mem->Test(regs.reg_array)) {
                 if (rasterizer && !rasterizer->DrawPipeIdle()) {
                     rasterizer->DrainDrawPipe(static_cast<u32>(opcode));
@@ -1768,6 +1813,25 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
             break;
         }
         case PM4ItOpcode::ReleaseMem: {
+            if (queued_label) {
+                const auto& packet = *reinterpret_cast<const PM4CmdReleaseMem*>(header);
+                const bool wide = packet.data_sel.Value() == DataSelect::Data64;
+                const ComputeLabel label{packet.Address<VAddr>(),
+                    wide ? packet.DataQWord() : u64(packet.DataDWord()), wide ? 8u : 4u};
+                if (rasterizer->RunInOrder(&WriteComputeLabel, &label, sizeof(label),
+                                           Gow3Toggle::PipelinedMemoryWrites)) {
+                    while (!pending_fences.empty() &&
+                           rasterizer->DrawPipeReached(pending_fences.front().position)) {
+                        pending_fences.pop_front();
+                    }
+                    pending_fences.push_back({label.address, label.value, label.bytes,
+                                              rasterizer->DrawPipeHead()});
+                    rasterizer->NotePendingGpuWrite(label.address, label.bytes);
+                    GowGraphicsLog::queuedLabels.fetch_add(1, std::memory_order_relaxed);
+                }
+                break;
+            }
+            GowGraphicsLog::serialLabels.fetch_add(1, std::memory_order_relaxed);
             // gow3: copies deferred to the recording thread precede writes the guest sees, and
             // so do graphics fences deferred to it (the pipe was drained before this packet).
             if (rasterizer) {

@@ -173,6 +173,7 @@ private:
     StreamBuffer stream_buffer;
     Buffer gds_buffer;
     RangeSet gpu_modified_ranges;
+    bool OwnsReadbackQueue() const;
     struct Early;
     std::unique_ptr<Early> early;
 

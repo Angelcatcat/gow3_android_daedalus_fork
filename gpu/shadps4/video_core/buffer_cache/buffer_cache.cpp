@@ -21,6 +21,7 @@
 #include "video_core/buffer_cache/buffer.h"
 #include "video_core/buffer_cache/buffer_cache.h"
 #include "video_core/buffer_cache/memory_tracker.h"
+#include "video_core/renderer_vulkan/vk_draw_pipe.h"
 #include "video_core/renderer_vulkan/vk_graphics_pipeline.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
@@ -130,8 +131,7 @@ void BufferCache::ResetReadbackBudget() {
 // Submit once at an existing end-of-pipe boundary for recently blocking
 // windows. Never split an open render pass or wait for a staging slot.
 void BufferCache::SubmitUrgentReadback() {
-    if (!early || std::this_thread::get_id() != liverpool->GetGpuCommandProcessorThread() ||
-        !rasterizer.DrawPipeIdle() || early->split || early->pending.empty() ||
+    if (!early || !OwnsReadbackQueue() || early->split || early->pending.empty() ||
         scheduler.InRenderingScope()) return;
     auto& e = *early;
     const u64 tick = scheduler.CurrentTick();
@@ -154,9 +154,15 @@ void BufferCache::SubmitUrgentReadback() {
     scheduler.Flush();
 }
 
+bool BufferCache::OwnsReadbackQueue() const {
+    // Never inspect Stage A's non-atomic producer cursor on the recorder.
+    if (Vulkan::DrawPipe::OnStageB()) return true;
+    return std::this_thread::get_id() == liverpool->GetGpuCommandProcessorThread() &&
+           rasterizer.DrawPipeIdle();
+}
+
 void BufferCache::RecordEarlyReadbacks() {
-    if (!early || std::this_thread::get_id() != liverpool->GetGpuCommandProcessorThread() ||
-        !rasterizer.DrawPipeIdle() || early->pending.empty()) return;
+    if (!early || !OwnsReadbackQueue() || early->pending.empty()) return;
     auto& e = *early;
     const u64 tick = scheduler.CurrentTick();
     if (tick < e.cooldown) return;

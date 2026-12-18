@@ -55,17 +55,16 @@ internal fun ModsScreen() {
         Text(tr("Os filtros podem ocultar partículas. Reinicie o jogo após alterar.",
             "Filters may hide particles. Restart the game after changes."), color=colors.textMuted)
         Toggle(tr("Leitura antecipada de buffers", "Buffer prefetch"),
-            ini["gow2018_prefetch"] != "0" && ini["gow2018_draw_pipe"] != "1") {
-            save(if (it) mapOf("gow2018_prefetch" to "1", "gow2018_draw_pipe" to "0")
-                 else mapOf("gow2018_prefetch" to "0"))
+            ini["gow2018_prefetch"] != "0") {
+            save(mapOf("gow2018_prefetch" to if(it) "1" else "0"))
         }
         Toggle(tr("Preparação paralela de desenhos (experimental)", "Parallel draw preparation (experimental)"),
             ini["gow2018_draw_pipe"] == "1") {
             save(mapOf("gow2018_draw_pipe" to if(it) "1" else "0"))
         }
-        Text(tr("O modo paralelo pausa a leitura antecipada de buffers. Reinicie o jogo após alterar.",
-            "Parallel mode pauses buffer prefetch. Restart after changing."), color=colors.textMuted)
-        Toggle(tr("Cópia direta de constantes pequenas", "Direct copy of small constants"), ini["gow2018_inline_constants"] != "0") {
+        Text(tr("O modo paralelo pode usar a leitura antecipada. Reinicie o jogo após alterar.",
+            "Parallel mode supports buffer prefetch. Restart after changing."), color=colors.textMuted)
+        Toggle(tr("Cópia direta de constantes e uploads paralelos", "Direct constant copies and parallel uploads"), ini["gow2018_inline_constants"] != "0") {
             save(mapOf("gow2018_inline_constants" to if(it) "1" else "0"))
         }
         Toggle(tr("Leitura assíncrona de imagens", "Asynchronous image readback"), ini["gow2018_defer"] != "0") {

@@ -113,11 +113,12 @@ Liverpool::~Liverpool() {
 }
 
 void Liverpool::ProcessCommands() {
-    if (num_commands && rasterizer) {
-        rasterizer->DrainDrawPipe(Vulkan::DrawPipe::ReasonCommands); // gow3: commands touch the caches
-    }
-    // Process incoming commands with high priority
+    // Check inside the loop. A command arriving between two separate
+    // queue checks must not touch the caches while draws are in flight.
     while (num_commands) {
+        if (rasterizer && !rasterizer->DrawPipeIdle()) {
+            rasterizer->DrainDrawPipe(Vulkan::DrawPipe::ReasonCommands);
+        }
         Common::UniqueFunction<void> callback{};
         {
             std::scoped_lock lk{submit_mutex};
@@ -1499,9 +1500,6 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
     size_t acb_size = acb.size_bytes();
     while (!acb.empty()) {
         ProcessCommands();
-        if (rasterizer) {
-            rasterizer->DrainDrawPipe(Vulkan::DrawPipe::ReasonCompute); // gow3: compute work uses the caches
-        }
 
         auto* header = reinterpret_cast<const PM4Header*>(acb.data());
         u32 next_dw_off = header->type3.NumWords() + 1;
@@ -1543,6 +1541,34 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
         }
 
         const PM4ItOpcode opcode = header->type3.opcode;
+
+        // Decide after reconstructing a packet split at the ring boundary.
+        // The recorder consumes register snapshots. Direct and indirect
+        // dispatches enqueue snapshots or drain themselves on the serial path.
+        // Memory operations and unrecognized commands retain the original fence.
+        if (rasterizer && !rasterizer->DrawPipeIdle()) {
+            switch (opcode) {
+            case PM4ItOpcode::Nop:
+            case PM4ItOpcode::AcquireMem:
+            case PM4ItOpcode::EventWrite:
+            case PM4ItOpcode::SetQueueReg:
+            case PM4ItOpcode::DispatchDirect:
+            case PM4ItOpcode::DispatchIndirect:
+            case PM4ItOpcode::WaitRegMem:
+                break;
+            case PM4ItOpcode::SetShReg: {
+                const auto* data = reinterpret_cast<const PM4CmdSetData*>(header);
+                const u32 start = data->reg_offset;
+                const u32 words = header->type3.NumWords() - 1;
+                if (start >= 0x200 && words <= sizeof(ComputeProgram) / 4 &&
+                    start - 0x200 <= sizeof(ComputeProgram) / 4 - words) break;
+                [[fallthrough]];
+            }
+            default:
+                rasterizer->DrainDrawPipe(static_cast<u32>(opcode));
+                break;
+            }
+        }
 
         // Draw predication belongs to the graphics queue; compute queue packets execute as-is.
         packet_predicated = false;
@@ -1733,6 +1759,10 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
             const auto* wait_reg_mem = reinterpret_cast<const PM4CmdWaitRegMem*>(header);
             ASSERT(wait_reg_mem->engine.Value() == PM4CmdWaitRegMem::Engine::Me);
             while (!wait_reg_mem->Test(regs.reg_array)) {
+                if (rasterizer && !rasterizer->DrawPipeIdle()) {
+                    rasterizer->DrainDrawPipe(static_cast<u32>(opcode));
+                    continue;
+                }
                 YIELD_ASC(vqid);
             }
             break;

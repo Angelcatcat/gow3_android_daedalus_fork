@@ -88,6 +88,9 @@ void *runtime_image_map(size_t size);
 #endif
 /* Windows: reserves the PS4 user address range as a placeholder (no-op elsewhere). */
 void runtime_memory_reserve(void);
+#ifndef _WIN32
+int runtime_memory_prt_ready(void);
+#endif
 uintptr_t runtime_ajm_resolve(const char *name);
 void runtime_ajm_report(void);
 /* AjmDecMp3ParseFrame (guest layout). */

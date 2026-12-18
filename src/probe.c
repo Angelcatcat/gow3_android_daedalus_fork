@@ -665,8 +665,13 @@ int main(int argc, char **argv) {
     /* The guest CPU allocates the memory the guest may hold pointers to through this (below
      * 1 TiB). No-op on x86-64 hosts (src/runtime_cpu.c). */
 #ifdef __ANDROID__
-    if (argc>1 && strcmp(argv[1],"--vulkan-only") && getenv("GOW3_ANDROID_PORT"))
+    if (argc>1 && strcmp(argv[1],"--vulkan-only") && getenv("GOW3_ANDROID_PORT")) {
         runtime_memory_reserve();
+        if (!runtime_memory_prt_ready()) {
+            fprintf(stderr,"GOW2018: PRT guard incomplete before CPU init, layout rejected\n");
+            return 86;
+        }
+    }
 #endif
     guest_cpu_init(runtime_low_map);
 #endif

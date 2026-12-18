@@ -112,6 +112,8 @@ public:
     /// Processes the fault buffer.
     void ProcessFaultBuffer();
     void RecordEarlyReadbacks();
+    void SubmitUrgentReadback();
+    void ResetReadbackBudget();
 
     /// Synchronizes all buffers needed for DMA.
     void SynchronizeDmaBuffers();

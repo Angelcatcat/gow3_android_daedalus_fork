@@ -334,6 +334,7 @@ void RunEventWriteEop(Vulkan::Rasterizer& rasterizer, const u8* data) {
         // Labels are written in order: not before the ones deferred to the recording thread.
         rasterizer.WaitHostCopies();
         rasterizer.WaitDeferredSignals();
+        rasterizer.GetBufferCache().SubmitUrgentReadback();
         SignalEop(eop);
     }
 }

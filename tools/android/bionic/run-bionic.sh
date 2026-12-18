@@ -113,5 +113,17 @@ export GOW3_DMEM_MB=5056 GOW3_VBLANK_HZ=60 GOW3_ENGINE_FPS=60 GOW3_FPS_LIMIT="${
 export GOW2018_IMPORT_LOG=1 GOW3_PRESENT_THREAD=1 GOW3_STALE_READBACK=0 GOW3_FRAME_STATS=1
 cd "$base"
 echo "Bionic: driver=$turnip chip=$chip; starting God of War (2018)"
-"$probe" "$out/boot-linked.bin" --content-profile "$out/content.bin" --patches "$out/patches.bin" \
- --app0 "$game" --user "$base/user" --timeout "${GOW3_TIMEOUT:-0}"
+# Only retry an incompatible virtual address layout before starting guest code.
+attempt=1
+while :; do
+    status=0
+    "$probe" "$out/boot-linked.bin" --content-profile "$out/content.bin" --patches "$out/patches.bin" \
+ --app0 "$game" --user "$base/user" --timeout "${GOW3_TIMEOUT:-0}" || status=$?
+    if [ "$status" -ne 86 ]; then exit "$status"; fi
+    if [ "$attempt" -ge 16 ]; then
+        echo 'GOW2018: PRT guard unavailable after 16 layouts' >&2
+        exit 86
+    fi
+    attempt=$((attempt+1))
+    echo "GOW2018: PRT guard retry $attempt/16"
+done

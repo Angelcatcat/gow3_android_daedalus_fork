@@ -71,6 +71,7 @@ struct BufferCache::Early {
         VAddr base{};
         u64 demand{};
         bool queued{};
+        u64 blocked{};
     };
     std::array<Hot, 2048> hot{};
     std::array<Ticket, Count> tickets{};
@@ -78,6 +79,10 @@ struct BufferCache::Early {
     std::atomic<u64> epoch{1};
     unsigned cursor{}, issued{}, used{};
     u64 cooldown{};
+    bool split{};
+    unsigned trials{}, successes{};
+    u64 pause_until{};
+    u64 split_tick{};
     Buffer storage;
 
     explicit Early(const Vulkan::Instance& instance)
@@ -87,7 +92,7 @@ struct BufferCache::Early {
     Hot& Entry(VAddr base) { return hot[(base / Window) % hot.size()]; }
     void Demand(VAddr base, u64 tick) {
         auto& h = Entry(base);
-        h = {base, tick, false};
+        h = {base, tick, false, h.base == base ? h.blocked : 0};
     }
     void Changed(VAddr addr, u64 size, u64 tick, bool written) {
         if (!size) return;
@@ -104,7 +109,8 @@ struct BufferCache::Early {
             if (h.base != base || !h.demand || tick - h.demand > 512 || h.queued) continue;
             if (pending.size() >= 64) break;
             h.queued = true;
-            pending.push_back(base);
+            if (h.blocked && tick - h.blocked <= 128) pending.push_front(base);
+            else pending.push_back(base);
         }
     }
     Ticket* Find(const Buffer* arena, VAddr base, u64 tick) {
@@ -115,6 +121,36 @@ struct BufferCache::Early {
         return nullptr;
     }
 };
+
+void BufferCache::ResetReadbackBudget() {
+    if (early) early->split = false;
+}
+
+// Submit once at an existing end-of-pipe boundary for recently blocking
+// windows. Never split an open render pass or wait for a staging slot.
+void BufferCache::SubmitUrgentReadback() {
+    if (!early || early->split || early->pending.empty() || scheduler.InRenderingScope() ||
+        std::this_thread::get_id() != liverpool->GetGpuCommandProcessorThread()) return;
+    auto& e = *early;
+    const u64 tick = scheduler.CurrentTick();
+    if (tick < e.pause_until || tick < e.cooldown) return;
+    const auto base = e.pending.front();
+    const auto& h = e.Entry(base);
+    if (h.base != base || !h.queued || !h.blocked || tick - h.blocked > 128) return;
+    if (e.trials >= 32) {
+        if (e.successes < 8) e.pause_until = tick + 512;
+        e.trials = e.successes = 0;
+        if (tick < e.pause_until) return;
+    }
+    const auto before = e.cursor;
+    RecordEarlyReadbacks();
+    if (before == e.cursor) return;
+    e.split = true;
+    ++e.trials;
+    e.split_tick = tick;
+    GowGraphicsLog::earlySplits.fetch_add(1, std::memory_order_relaxed);
+    scheduler.Flush();
+}
 
 void BufferCache::RecordEarlyReadbacks() {
     if (!early || early->pending.empty() ||
@@ -413,7 +449,9 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
                 [](const auto& a, const auto& b) {
                     return a.srcOffset == b.srcOffset && a.size == b.size;
                 })) {
-            if (!scheduler.IsFree(t->tick)) {
+            const bool ready = scheduler.IsFree(t->tick);
+            if (!ready) {
+                early->Entry(device_addr).blocked = scheduler.CurrentTick();
                 GowGraphicsLog::earlyWaits.fetch_add(1, std::memory_order_relaxed);
                 scheduler.Wait(t->tick);
             }
@@ -431,6 +469,11 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
                     }
                 }
                 if (landed) {
+                    if (ready && early->split_tick == t->tick) {
+                        ++early->successes;
+                        early->split_tick = 0;
+                        GowGraphicsLog::splitReady.fetch_add(1, std::memory_order_relaxed);
+                    }
                     ++early->used;
                     GowGraphicsLog::earlyHits.fetch_add(1, std::memory_order_relaxed);
                     memory_tracker->UnmarkRegionAsGpuModified(device_addr, size);

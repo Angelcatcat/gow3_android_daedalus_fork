@@ -405,6 +405,14 @@ static void drop_range(uintptr_t start, uintptr_t end) {
 #define GOW_GUARD (UINT64_MAX-1)
 static uintptr_t guard_start, guard_end;
 static uintptr_t early_base, early_lo, early_hi;
+// Cover both the low R22/R26 streaming pages and R23's uppermost tile.
+// On Android a smaller hole often ends immediately next to a host mapping.
+static int full_prt_window(uintptr_t lo, uintptr_t hi) {
+    return lo<=0x26a0000000ULL && hi>=0x4210000000ULL;
+}
+int runtime_memory_prt_ready(void) {
+    return early_base && full_prt_window(early_lo,early_hi);
+}
 void runtime_memory_reserve(void) {
     if (early_base || guard_start) return;
     // Keep 0x4f80000000 available for the independent fixed page.
@@ -412,6 +420,7 @@ void runtime_memory_reserve(void) {
     const uintptr_t ranges[][2]={{0x2400000000ULL,0x4400000000ULL},
                                  {0x2600000000ULL,0x4300000000ULL},
                                  {0x2600000000ULL,0x4210000000ULL},
+                                 {0x26a0000000ULL,0x4210000000ULL},
                                  {0x2600000000ULL,0x4200000000ULL},
                                  {0x2ff0000000ULL,0x4300000000ULL},
                                  {0x2ff0000000ULL,0x4210000000ULL},
@@ -419,7 +428,9 @@ void runtime_memory_reserve(void) {
                                  {0x35c0000000ULL,0x3f00000000ULL}};
     for (unsigned w=0;w<sizeof(ranges)/sizeof(ranges[0]);w++) {
         const uintptr_t lo=ranges[w][0], hi=ranges[w][1];
-        const uintptr_t first=lo>=0x2ff0000000ULL ? GOW_PRT_BASE : 0x2c00000000ULL;
+        // Include every aligned start above the independent 64 KiB mapping.
+        const uintptr_t first=lo>=0x2ff0000000ULL ? GOW_PRT_BASE :
+            align_up(0x4f80010000ULL-lo,0x10000000ULL);
         for (uintptr_t base=first;base+hi<=0x8000000000ULL;base+=0x10000000ULL) {
             void *want=(void*)(base+lo);
             void *got=mmap(want,hi-lo,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS|
@@ -442,6 +453,7 @@ static uintptr_t reserve_prt(uint64_t size, uint64_t alignment) {
         {early_lo,early_hi},
         {0x2400000000ULL,0x4400000000ULL},
         {0x2600000000ULL,0x4300000000ULL},
+        {0x26a0000000ULL,0x4210000000ULL},
         {0x2600000000ULL,0x4200000000ULL},
         {0x2700000000ULL,0x4400000000ULL},
         // R20 streamed from +0x3104800000 through the previous high
@@ -465,6 +477,10 @@ static uintptr_t reserve_prt(uint64_t size, uint64_t alignment) {
     unsigned conflicts=0;
     for (size_t w=0;w<sizeof(windows)/sizeof(*windows);++w) {
         if (!w && !early_base) continue;
+#ifdef __ANDROID__
+        if (getenv("GOW3_ANDROID_PORT") && !full_prt_window(windows[w].lo,windows[w].hi))
+            continue;
+#endif
         if (!w && (align_up(early_base,alignment)!=early_base || overlaps(early_base,early_base+size,0))) {
             munmap((void*)(early_base+early_lo),early_hi-early_lo);
             early_base=0;

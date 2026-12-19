@@ -16,8 +16,7 @@ class Experiments(unittest.TestCase):
 runtime=$1
 setting() {
   case "$1" in
-    gow2018_copy_handoff) echo "$handoff" ;;
-    gow2018_pair_reads) echo "$pair" ;;
+    gow2018_retry_async) echo "$retry" ;;
     gow2018_readback_mode) echo "$mode" ;;
     gow2018_linear_images) echo "$linear" ;;
     gow2018_async_fault) echo "$fault" ;;
@@ -27,30 +26,30 @@ setting() {
     *) echo 1 ;;
   esac
 }
-while read const1k upload batch4 pipe labels ib urgent prefetch mode linear fault handoff pair; do
+while read const1k upload batch4 pipe labels ib urgent prefetch mode linear fault retry; do
 LD_LIBRARY_PATH=$runtime/lib
 """ + section + """
-echo "result ${LD_LIBRARY_PATH%%:*} $GOW2018_CONST1K $GOW2018_UPLOAD $GOW2018_BATCH4 $GOW3_DRAW_PIPE $GOW2018_LABELS $GOW2018_IB $GOW2018_URGENT $GOW3_READBACKS $GOW3_READBACK_LINEAR $GOW2018_ASYNC_FAULT $GOW2018_PREFETCH $GOW2018_BALANCED $GOW2018_COPY_HANDOFF $GOW2018_PAIR_READS"
+echo "result ${LD_LIBRARY_PATH%%:*} $GOW2018_CONST1K $GOW2018_UPLOAD $GOW2018_BATCH4 $GOW3_DRAW_PIPE $GOW2018_LABELS $GOW2018_IB $GOW2018_URGENT $GOW3_READBACKS $GOW3_READBACK_LINEAR $GOW2018_ASYNC_FAULT $GOW2018_PREFETCH $GOW2018_BALANCED $GOW2018_RETRY_ASYNC"
 done
 """
         with tempfile.TemporaryDirectory() as temp:
             variant = pathlib.Path(temp) / "parallel"
             variant.mkdir()
             (variant / "libgow3gpu.so").touch()
-            cases = [(*c,1,1,0,0,0) for c in itertools.product((0, 1), repeat=8)]
-            cases.extend((*opts, m, l, a, h, pair) for opts in [(0,0,0,0,0,0,0,1),(0,0,1,1,1,1,1,1),(0,0,0,0,0,0,0,0)]
-                         for m,l,a,h,pair in itertools.product((0,1,2,3,4,9),(0,1),(0,1),(0,1),(0,1)))
+            cases = [(*c,1,1,0,0) for c in itertools.product((0, 1), repeat=8)]
+            cases.extend((*opts, m, l, a, retry) for opts in [(0,0,0,0,0,0,0,1),(0,0,1,1,1,1,1,1)]
+                         for m,l,a,retry in itertools.product((0,1,2,3,9),(0,1),(0,1),(0,1)))
             out = subprocess.check_output(["sh", "-c", script, "test", temp], text=True,
                                           input="".join(" ".join(map(str, c))+"\n" for c in cases))
             results = [x.split()[1:] for x in out.splitlines() if x.startswith("result ")]
             self.assertEqual(len(results), len(cases))
             for case, result in zip(cases, results):
-                c, u, b, p, l, i, a, f, m, linear, fault, handoff, pair = case
+                c, u, b, p, l, i, a, f, m, linear, fault, retry = case
                 balanced = int(m == 3)
                 if m not in (0,1,2): m = 1
                 if m != 1: f = 0
                 if not m: fault = 0
                 expected = [c, u, b*f, p, p*l, p*i, p*a*f]
                 lib = variant if any(expected) or fault or balanced else pathlib.Path(temp) / "lib"
-                expected.extend([m,linear,fault,f,balanced,balanced*handoff,balanced*pair*fault*f])
+                expected.extend([m,linear,fault,f,balanced,balanced*retry*fault])
                 self.assertEqual(result, [str(lib), *map(str, expected)], case)

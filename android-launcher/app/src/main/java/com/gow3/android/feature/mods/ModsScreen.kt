@@ -68,20 +68,12 @@ internal fun ModsScreen() {
             Text(tr("Usa Relaxed e reaproveita dados recentes em algumas escritas. Se houver sombras escuras ou artefatos, volte ao modo 1.",
                 "Uses Relaxed and reuses recent data for selected writes. Return to mode 1 if shadows darken or artifacts appear."), color=colors.textMuted)
         }
-        if (mode == "3") {
-            Toggle(tr("Antecipar cópias da CPU", "Early host copy handoff"), ini["gow2018_copy_handoff"] == "1") {
-                save(mapOf("gow2018_copy_handoff" to if(it) "1" else "0"))
+        if (mode == "3" && ini["gow2018_async_fault"] == "1") {
+            Toggle(tr("Repetição assíncrona", "Async retry"), ini["gow2018_retry_async"] == "1") {
+                save(mapOf("gow2018_retry_async" to if(it) "1" else "0"))
             }
-            if (ini["gow2018_async_fault"] == "1" && ini["gow2018_prefetch"] != "0") {
-                Toggle(tr("Agrupar leituras da GPU", "Pair GPU readbacks"), ini["gow2018_pair_reads"] == "1") {
-                    save(mapOf("gow2018_pair_reads" to if(it) "1" else "0"))
-                }
-            } else {
-                Text(tr("Para agrupar leituras, ative Async Fault e a leitura antecipada.",
-                    "Enable Async Fault and buffer prefetch to pair readbacks."), color=colors.textMuted)
-            }
-            Text(tr("Testes independentes do modo 3. Reinicie o jogo após alterar.",
-                "Independent mode 3 tests. Restart after changes."), color=colors.textMuted)
+            Text(tr("Refaz uma leitura invalidada sem bloquear a fila de comandos. Reinicie o jogo após alterar.",
+                "Retries one invalidated read outside the command queue. Restart after changing."), color=colors.textMuted)
         }
         Toggle(tr("Leitura de imagens lineares", "Readback Linear Images"), ini["gow2018_linear_images"] != "0") {
             save(mapOf("gow2018_linear_images" to if(it) "1" else "0"))
@@ -106,8 +98,7 @@ internal fun ModsScreen() {
         }
         Choice(tr("Restaurar leituras e testes da R26","Reset readbacks and tests to R26"),false,Modifier.fillMaxWidth()) {
             save(mapOf("gow2018_readback_mode" to "1", "gow2018_linear_images" to "1",
-                "gow2018_copy_handoff" to "0", "gow2018_pair_reads" to "0",
-                "gow2018_async_fault" to "0", "gow2018_prefetch" to "1",
+                "gow2018_retry_async" to "0", "gow2018_async_fault" to "0", "gow2018_prefetch" to "1",
                 "gow2018_inline_constants" to "1", "gow2018_defer" to "1",
                 "gow2018_test_const1k" to "0", "gow2018_test_upload" to "0",
                 "gow2018_test_batch4" to "0", "gow2018_test_pipe" to "0",

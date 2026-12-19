@@ -343,7 +343,6 @@ diff --git a/gpu/shadps4/video_core/amdgpu/liverpool.h b/gpu/shadps4/video_core/
                  Task task{};
                  task.handle = std::coroutine_handle<promise_type>::from_promise(*this);
 diff --git a/gpu/shadps4/video_core/buffer_cache/buffer_cache.cpp b/gpu/shadps4/video_core/buffer_cache/buffer_cache.cpp
-index 8b3c8aa..ccd58c3 100644
 --- a/gpu/shadps4/video_core/buffer_cache/buffer_cache.cpp
 +++ b/gpu/shadps4/video_core/buffer_cache/buffer_cache.cpp
 @@ -21,6 +21,7 @@
@@ -413,7 +412,7 @@ index 8b3c8aa..ccd58c3 100644
 +    // Its dedicated staging slot is never shared with speculative tickets.
 +    bool hdr_enabled{}, hdr_tagged{};
 +    VAddr hdr_addr{}, previous_addr{};
-+    u64 previous_tick{}, previous_epoch{}, previous_frame{};
++    u64 previous_tick{}, previous_epoch{}, previous_frame{}, hdr_offset{};
 +    const Buffer* previous_arena{};
      Buffer storage;
  
@@ -789,7 +788,7 @@ index 8b3c8aa..ccd58c3 100644
      memory_tracker->ForEachDownloadRange<false>(device_addr, size, [&](u64 address, u64 size) {
          const auto add_download = [&](VAddr start, VAddr end) {
              const u64 new_offset = start - arena_base;
-@@ -403,6 +648,63 @@
+@@ -403,6 +648,73 @@
      if (total_size_bytes == 0) {
          return;
      }
@@ -802,21 +801,16 @@ index 8b3c8aa..ccd58c3 100644
 +        const auto frame = Gow3Stats::gpu_frames.load(std::memory_order_relaxed);
 +        const auto epoch = h.epoch.load(std::memory_order_acquire);
 +        const auto ticket = h.previous_tick;
-+        if (ticket && !scheduler.IsFree(ticket)) {
-+            GowGraphicsLog::earlyWaits.fetch_add(1, std::memory_order_relaxed);
-+            scheduler.Wait(ticket);
-+        }
++        // Alternate two disjoint, cache-line-separated slots. Submit the
++        // current copy before waiting on the previous one. Both slots are in
++        // HDR-only storage; no speculative/async tickets in this mode.
++        const u64 old_offset = h.hdr_offset;
++        const u64 next_offset = old_offset ^ Early::Window;
++        const auto* old_arena = h.previous_arena;
++        const u64 old_frame = h.previous_frame, old_epoch = h.previous_epoch;
++        const auto old_addr = h.previous_addr;
 +        auto* dst = std::bit_cast<u8*>(addr);
-+        bool reused = false;
-+        if (ticket && h.previous_arena == arena && addr == h.previous_addr &&
-+            epoch == h.previous_epoch && frame == h.previous_frame + 1 &&
-+            epoch == h.epoch.load(std::memory_order_acquire)) {
-+            h.storage.Invalidate(0, 16);
-+            reused = memory->TryWriteBacking(dst, h.storage.mapped_data.data(), 16);
-+        }
-+        // Copy the current result before releasing the CPU write fault. The
-+        // next update waits only for this ticket, never for unrelated later GPU work.
-+        copies.front().dstOffset = 0;
++        copies.front().dstOffset = next_offset;
 +        runtime.CopyBuffer(arena, &h.storage, copies);
 +        scheduler.Record([](vk::CommandBuffer cmd) {
 +            const vk::MemoryBarrier2 barrier{
@@ -832,16 +826,31 @@ index 8b3c8aa..ccd58c3 100644
 +        h.previous_addr = addr;
 +        h.previous_epoch = epoch;
 +        h.previous_frame = frame;
++        h.hdr_offset = next_offset;
++        scheduler.Flush();
++        if (ticket && !scheduler.IsFree(ticket)) {
++            const auto start = std::chrono::steady_clock::now();
++            GowGraphicsLog::earlyWaits.fetch_add(1, std::memory_order_relaxed);
++            scheduler.Wait(ticket);
++            GowGraphicsLog::hdrWaitUs.fetch_add(std::chrono::duration_cast<std::chrono::microseconds>(
++                std::chrono::steady_clock::now() - start).count(), std::memory_order_relaxed);
++        }
++        bool reused = false;
++        if (ticket && old_arena == arena && addr == old_addr &&
++            epoch == old_epoch && frame == old_frame + 1 &&
++            epoch == h.epoch.load(std::memory_order_acquire)) {
++            h.storage.Invalidate(old_offset, 16);
++            reused = memory->TryWriteBacking(dst, h.storage.mapped_data.data() + old_offset, 16);
++        }
 +        if (reused) {
-+            scheduler.Flush();
 +            GowGraphicsLog::earlyHits.fetch_add(1, std::memory_order_relaxed);
 +            GowGraphicsLog::earlyIssued.fetch_add(1, std::memory_order_relaxed);
 +            GowGraphicsLog::earlyBytes.fetch_add(16, std::memory_order_relaxed);
 +            GowGraphicsLog::TraceRange("hdr_prev", addr, 16);
 +        } else {
-+            scheduler.Finish();
-+            h.storage.Invalidate(0, 16);
-+            const bool ok = memory->TryWriteBacking(dst, h.storage.mapped_data.data(), 16);
++            scheduler.Wait(h.previous_tick);
++            h.storage.Invalidate(next_offset, 16);
++            const bool ok = memory->TryWriteBacking(dst, h.storage.mapped_data.data() + next_offset, 16);
 +            if (!ok) h.previous_tick = 0;
 +            GowGraphicsLog::downloads.fetch_add(1, std::memory_order_relaxed);
 +            GowGraphicsLog::downloadBytes.fetch_add(16, std::memory_order_relaxed);
@@ -853,7 +862,7 @@ index 8b3c8aa..ccd58c3 100644
      // Keep the exact demand-time ranges authoritative, even on a cache hit.
      // No tracker locks are held during the timeline wait or the backing copy.
      if (early) {
-@@ -413,7 +715,9 @@
+@@ -413,7 +725,9 @@
                  [](const auto& a, const auto& b) {
                      return a.srcOffset == b.srcOffset && a.size == b.size;
                  })) {
@@ -864,7 +873,7 @@ index 8b3c8aa..ccd58c3 100644
                  GowGraphicsLog::earlyWaits.fetch_add(1, std::memory_order_relaxed);
                  scheduler.Wait(t->tick);
              }
-@@ -426,11 +730,22 @@
+@@ -426,11 +740,22 @@
                      auto* dst = std::bit_cast<u8*>(arena_base + copy.srcOffset);
                      if (!memory->TryWriteBacking(dst, early->storage.mapped_data.data()+copy.dstOffset,
                                                   copy.size)) {
@@ -887,7 +896,7 @@ index 8b3c8aa..ccd58c3 100644
                      ++early->used;
                      GowGraphicsLog::earlyHits.fetch_add(1, std::memory_order_relaxed);
                      memory_tracker->UnmarkRegionAsGpuModified(device_addr, size);
-@@ -453,8 +768,11 @@
+@@ -453,8 +778,11 @@
      download.buffer->Invalidate(download.offset, download.size);
      for (const auto& copy : copies) {
          auto* dst_addr = std::bit_cast<u8*>(arena_base + copy.srcOffset);
@@ -1081,7 +1090,6 @@ index ccd277c..0877990 100644
 
  private:
 diff --git a/gpu/shadps4/video_core/gow_graphics_log.h b/gpu/shadps4/video_core/gow_graphics_log.h
-index 8b0df7f..17bbb7a 100644
 --- a/gpu/shadps4/video_core/gow_graphics_log.h
 +++ b/gpu/shadps4/video_core/gow_graphics_log.h
 @@ -3,8 +3,35 @@
@@ -1089,7 +1097,7 @@ index 8b0df7f..17bbb7a 100644
  #include <cstdint>
  #include <cstdio>
 +#include <mutex>
-
+ 
  namespace GowGraphicsLog {
 +// Only manual captures. Synchronize with the probe before it closes passes.txt.
 +inline std::atomic<bool> rbActive{};
@@ -1120,7 +1128,7 @@ index 8b0df7f..17bbb7a 100644
  enum Kind : unsigned { EmptyBuffer, ShortBuffer, EmptyTexture, InvalidTexture, MissingPage, Table, Count };
  inline constexpr const char* names[] = {"empty-buffer", "short-buffer", "empty-texture",
                                          "invalid-texture", "dma-miss", "image-table"};
-@@ -14,8 +41,8 @@ inline std::atomic<unsigned> totals[Count]{}, examples[Count]{}, packets{}, wind
+@@ -14,8 +41,8 @@
  inline std::atomic<std::uint64_t> recorded[Count][256]{};
  inline std::atomic<unsigned> srtRuns{}, srtFault{}, srtNull{}, dmaScans{}, dmaOverflow{};
  inline std::atomic<unsigned> batches{}, partialMaps{}, inlineCopies{}, staleWrites{}, downloads{}, readRequests{}, writeRequests{};
@@ -1131,13 +1139,13 @@ index 8b0df7f..17bbb7a 100644
  inline std::atomic<unsigned> skipAlpha{}, skipAdd{}, skipGeometry{}, fastSkips{}, geometryCandidates{};
  inline std::atomic<unsigned> emptyTables{}, missingSharp{};
  inline std::atomic<std::uint64_t> tableKeys[512]{};
-@@ -70,15 +97,53 @@ inline unsigned Missing(const Fetch& fetch, unsigned count) {
+@@ -70,15 +97,54 @@
          if (fetch.offsets[i] == 0xffffu) result |= 1u << i;
      return result;
  }
 +inline std::atomic<unsigned> labelIdle{}, shortLabel{}, otherData{}, otherIrq{}, badAddress{}, irqDone{}, ibSkipped{}, ibHazard{}, extendedCopies{}, extraPrefetch{};
 +inline std::atomic<unsigned> faultIssued{}, faultJoined{}, faultRetry{}, faultCompleted{}, faultFallback{};
-+inline std::atomic<std::uint64_t> faultBytes{}, faultWaitUs{};
++inline std::atomic<std::uint64_t> faultBytes{}, faultWaitUs{}, hdrWaitUs{};
 +inline std::atomic<unsigned> balancedReady{}, balancedOffset{}, balancedSparse{}, balancedRefresh{}, balancedReuse{};
 +inline std::atomic<std::uint64_t> lightUs{};
 +inline std::atomic<unsigned> lightPages{}, lightBindings[4]{}, lightTagged[4]{}, lightLarge[4]{};
@@ -1172,6 +1180,7 @@ index 8b0df7f..17bbb7a 100644
 +    fprintf(stderr, "GOW2018 balanced: id=%u ready=%u offset=%u sparse=%u refresh=%u reusedPages=%u\n",
 +            n, balancedReady.exchange(0), balancedOffset.exchange(0), balancedSparse.exchange(0),
 +            balancedRefresh.exchange(0), balancedReuse.exchange(0));
++    std::fprintf(stderr,"GOW45 HDR A previousWaitUs=%llu\n",(unsigned long long)hdrWaitUs.exchange(0));
 +    const auto pages = lightPages.exchange(0);
 +    const auto us = lightUs.exchange(0);
 +    if (pages || us) fprintf(stderr, "GOW2018 lightPages: id=%u pages=%u requestUs=%llu\n",
@@ -1188,10 +1197,9 @@ index 8b0df7f..17bbb7a 100644
      for (unsigned i = 0; i < Count; ++i) values[i] = totals[i].exchange(0, memory_order_relaxed);
      fprintf(stderr, "GOW2018 window: id=%u emptyBuf=%u shortened=%u emptyTex=%u invalidTex=%u dmaPages=%u tableBinds=%u emptyTables=%u missingSharp=%u queueReg=%u srtRuns=%u srtFault=%u srtNull=%u dmaScans=%u dmaOverflow=%u skipAlpha=%u skipAdd=%u skipGeometry=%u fastSkips=%u geometryCandidates=%u\n",
 diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp
-index ffc0579..9a96d2f 100644
 --- a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp
 +++ b/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp
-@@ -52,6 +52,7 @@ struct Probe17 {
+@@ -52,6 +52,7 @@
          if (trace && (flip >= start+2 || event >= 16000)) {
              std::fprintf(trace,"end events=%u grids=%u flips=%llu\n",event,count,
                           (unsigned long long)(flip-start));
@@ -1199,7 +1207,7 @@ index ffc0579..9a96d2f 100644
              std::fclose(trace);
              trace=nullptr;
              done=true;
-@@ -72,6 +73,7 @@ struct Probe17 {
+@@ -72,6 +73,7 @@
          trace=std::fopen((dir+"/passes.txt").c_str(),"w");
          if (!trace) return;
          start=flip;
@@ -1207,10 +1215,10 @@ index ffc0579..9a96d2f 100644
          std::fprintf(stderr,"GOW2018 capture: started at flip %llu\n",(unsigned long long)start);
          std::fprintf(trace,"96x54 grid, native little-endian Vulkan texels, mip=0 layer=0. Event order is GPU command order.\n");
      }
-@@ -719,6 +721,14 @@ void Rasterizer::NotePendingGpuWrite(VAddr address, u64 size) {
+@@ -719,6 +721,14 @@
      pending_max = std::max(pending_max, end);
  }
-
+ 
 +bool Rasterizer::CanReadCommands(VAddr addr, u64 bytes) {
 +    constexpr u64 limit = 1ULL << 39;
 +    if (!addr || (addr & 3) || !bytes || bytes > limit || addr > limit - bytes)
@@ -1222,15 +1230,100 @@ index ffc0579..9a96d2f 100644
  bool Rasterizer::PendingWriteOverlaps(VAddr address, u64 size) {
      if (pending_writes.empty() || address >= pending_max || address + size <= pending_min) {
          return false;
-@@ -1793,6 +1803,7 @@ void Rasterizer::OnSubmit() {
+@@ -1402,6 +1412,7 @@
+     const u32 num_instances = regs.num_instances.NumInstances();
+     const u32 first_vertex = vertex_offset;
+     const u32 first_instance = instance_offset;
++    const bool need_bind = scheduler.NeedGowBind(handle, square);
+     scheduler.Record([=, this](vk::CommandBuffer cmdbuf) {
+         const auto draw = [&] {
+             if (is_indexed) {
+@@ -1411,7 +1422,7 @@
+                 cmdbuf.draw(num_indices, num_instances, first_vertex, first_instance);
+             }
+         };
+-        cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, handle);
++        if (need_bind) cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, handle);
+         predication.BeginDraw(cmdbuf, zpass_query, pred.predicated, predicate_state);
+         draw();
+         if (square) [[unlikely]] {
+@@ -1607,6 +1618,7 @@
+     const u64 args_offset = base;
+     const vk::Buffer counts = count_address != 0 ? count_buffer->Handle() : vk::Buffer{};
+     const u64 counts_offset = count_address != 0 ? count_offset : 0;
++    const bool need_bind = !filtered && scheduler.NeedGowBind(handle, square);
+     scheduler.Record([=, this](vk::CommandBuffer cmdbuf) {
+         predication.BeginDraw(cmdbuf, zpass_query, pred.predicated, predicate_state);
+         for (const vk::Pipeline bound : {handle, square}) {
+@@ -1614,7 +1626,7 @@
+             if (!bound) {
+                 break;
+             }
+-            cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, bound);
++            if (need_bind || bound == square) cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, bound);
+             if (is_indexed) {
+                 if (counts) {
+                     cmdbuf.drawIndexedIndirectCount(args, args_offset, counts, counts_offset, max_count,
+@@ -1668,7 +1680,20 @@
+     const auto& cs = pipeline->GetStage(Shader::SwStage::Compute);
+     // After the resource binding: its transfers (image uploads, downloads) mark themselves.
+     const auto mark = [&] {
+-        if (auto* profiler = GpuProfiler::Get()) {
++        if (auto* profiler = GpuProfiler::Get(); profiler && profiler->Sampling()) {
++            if (cs.pgm_hash == 0x3961879c) {
++                const auto ordinal = profiler->NextFill();
++                u64 written = 0;
++                for (const auto& buf : bound_buffers)
++                    if (buf.is_written) written += buf.size;
++                const std::array<u64, 5> parts{ordinal, written, u64(cs_program.dim_x),
++                    u64(cs_program.dim_y), u64(cs_program.dim_z)};
++                profiler->Mark(XXH3_64bits(parts.data(), sizeof(parts)), [&] {
++                    return fmt::format("dispatch cs 3961879c #{} ({}x{}x{}) rwBytes={}", ordinal,
++                                       cs_program.dim_x, cs_program.dim_y, cs_program.dim_z, written);
++                });
++                return;
++            }
+             profiler->Mark(cs.pgm_hash ^ 0xD15Aull, [&] {
+                 return fmt::format("dispatch cs {:016x} ({}x{}x{} groups)", cs.pgm_hash,
+                                    cs_program.dim_x, cs_program.dim_y, cs_program.dim_z);
+@@ -1690,7 +1715,7 @@
+         runtime.FlushBarriers();
+     }
+ 
+-    scheduler.EndRendering();
++    if (scheduler.InRenderingScope()) scheduler.EndRendering();
+     mark();
+     if (probe17.trace) ProbePass(pipeline, false, true);
+     pipeline->BindResources(set_writes, push_data);
+@@ -1701,12 +1726,18 @@
+         FrameCapture::Dispatch(cs.pgm_hash, dim_x, dim_y, dim_z);
+     }
+     const auto predicate_state = predication.CapturePredicate();
++    const bool bind_compute = scheduler.NeedGowCompute(handle,
++        cs.pgm_hash == 0x3961879c && bound_images.empty() && !probe17.trace && !FrameCapture::Active());
+     scheduler.Record([=, this](vk::CommandBuffer cmdbuf) {
+-        cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, handle);
++        if (bind_compute) cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, handle);
+         predication.BeginDraw(cmdbuf, std::nullopt, pred.predicated, predicate_state);
+         cmdbuf.dispatch(dim_x, dim_y, dim_z);
+         predication.EndDraw(cmdbuf, std::nullopt, pred.predicated, predicate_state);
+     });
++    if (cs.pgm_hash == 0x3961879c) {
++        if (auto* p = GpuProfiler::Get(); p && p->Sampling())
++            p->Mark(0x45000000dd000001ull, [] { return std::string{"after 3961879c (transitions/gaps)"}; });
++    }
+     if (probe17.trace) ProbePass(pipeline, false, false);
+     DebugState.IncDispatch();
+ 
+@@ -1793,6 +1824,7 @@
      texture_cache.ProcessDownloadImages();
      texture_cache.RunGarbageCollector();
      buffer_cache.RecordEarlyReadbacks();
 +    buffer_cache.ResetReadbackBudget();
      runtime.TickFrame();
  }
-
-@@ -2552,8 +2563,21 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
+ 
+@@ -2552,8 +2584,21 @@
                      LOG_DEBUG(Render, "Clamped size from {} to {} for stage {:#x}",
                                requested, size, stage.pgm_hash);
                  }
@@ -1252,6 +1345,18 @@ index ffc0579..9a96d2f 100644
                  const u64 offset_aligned = Common::AlignDown(offset, alignment);
                  const u64 adjust = offset - offset_aligned;
                  if (adjust % 4 != 0) {
+@@ -4067,7 +4112,10 @@
+ 
+ void Rasterizer::MarkPass(const GraphicsPipeline* pipeline, const RenderState& state) {
+     auto* profiler = GpuProfiler::Get();
+-    if (!profiler || !scheduler.WillBeginRendering(state)) {
++    if (!profiler || !profiler->Sampling()) return;
++    const auto* fragment = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
++    profiler->NoteDraw(fragment ? fragment->pgm_hash : 0, state.num_color_attachments);
++    if (!scheduler.WillBeginRendering(state)) {
+         return;
+     }
+     const auto& vs = pipeline->GetStage(Shader::SwStage::Vertex);
 diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.h b/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.h
 index 154a8d2..40d97f4 100644
 --- a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.h
@@ -1265,18 +1370,26 @@ index 154a8d2..40d97f4 100644
      /// buffers, DMA, WriteData, fences); constants overlapping it are bound there, not copied here.
      void NotePendingGpuWrite(VAddr address, u64 size);
 diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.h b/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.h
-index 1fab09f..2ce8985 100644
 --- a/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.h
 +++ b/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.h
-@@ -701,6 +701,7 @@ public:
-
+@@ -701,6 +701,7 @@
+ 
      /// Ends current rendering scope.
      void EndRendering();
 +    bool InRenderingScope() const noexcept { return is_rendering; }
-
+ 
      /// Sets a function to be called on every scheduler submission.
      void SetSubmitCallback(SubmitFunc&& on_submit) {
-@@ -831,6 +832,10 @@ public:
+@@ -722,6 +723,8 @@
+     /// records directly (Record() included, so callers may mix both) until the next
+     /// KickRecording() or submission.
+     [[gnu::noinline]] vk::CommandBuffer CommandBuffer() {
++        gow_compute = nullptr;
++        gow_bound = nullptr; // external commands may replace the graphics pipeline
+         if (recording_threaded && !direct_mode) {
+             SyncRecording();
+             direct_mode = true;
+@@ -831,6 +834,45 @@
      /// the write cannot overtake an earlier fence. Otherwise the guest, seeing the later value,
      /// may free memory the earlier fence then writes into (corrupted heap, guest fault).
      void WaitDeferredSignals();
@@ -1284,9 +1397,54 @@ index 1fab09f..2ce8985 100644
 +        return deferred_signals_done->load(std::memory_order_acquire) <
 +               deferred_signals_issued.load(std::memory_order_acquire);
 +    }
-
++
++    // Track the actual last pipeline, never a guest shader hash. State lives
++    // only for the current rendering scope on the command producer.
++    // Reuse only consecutive, buffer-only direct dispatches of the same
++    // Vulkan object. Descriptor writes, push constants and hazards stay intact.
++    bool NeedGowCompute(vk::Pipeline handle, bool eligible) {
++        const bool reused = eligible && handle && gow_compute == handle;
++        gow_compute = eligible ? handle : vk::Pipeline{};
++        if (eligible) {
++            gow_cs_reused += reused;
++            if (++gow_cs_seen == 1024) {
++                std::fprintf(stderr, "GOW45 cs396 calls=1024 bindsSaved=%u\n", gow_cs_reused);
++                gow_cs_seen = gow_cs_reused = 0;
++            }
++        }
++        return !reused;
++    }
++    bool NeedGowBind(vk::Pipeline handle, vk::Pipeline square) {
++        if (!is_rendering || !handle) return true;
++        const bool bind = gow_bound != handle;
++        gow_bound = square ? square : handle;
++        ++gow_draws;
++        if (!bind) {
++            ++gow_reused;
++            gow_depth_reused += render_state.num_color_attachments == 0;
++            gow_material_reused += render_state.num_color_attachments == 5;
++        }
++        if (gow_draws == 131072) {
++            std::fprintf(stderr, "GOW45 binds draws=131072 saved=%llu depth=%llu mrt5=%llu\n",
++                (unsigned long long)gow_reused, (unsigned long long)gow_depth_reused,
++                (unsigned long long)gow_material_reused);
++            gow_draws = gow_reused = gow_depth_reused = gow_material_reused = 0;
++        }
++        return bind;
++    }
+ 
      /// Whether a render pass with exactly this state is open.
      [[nodiscard]] bool IsRenderingWith(const RenderState& state) const {
+@@ -935,6 +977,9 @@
+     std::jthread priority_pending_ops_thread;
+     RenderState render_state;
+     bool is_rendering = false;
++    vk::Pipeline gow_bound{}, gow_compute{};
++    unsigned gow_cs_seen{}, gow_cs_reused{};
++    u64 gow_draws{}, gow_reused{}, gow_depth_reused{}, gow_material_reused{};
+     // gow3: threaded recording
+     std::unique_ptr<RecordChunk> record_chunk;
+     std::vector<std::unique_ptr<RecordChunk>> full_chunks;
 diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.cpp
 --- a/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.cpp
 +++ b/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.cpp
@@ -1333,7 +1491,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.cpp b/gpu/sh
      // Close the frame: one more timestamp without a label.
      if (!paused && used[slice] > 0 && used[slice] < SliceQueries) {
          scheduler.EndRendering();
-@@ -62,7 +80,9 @@
+@@ -62,11 +80,15 @@
      // buffer is not even submitted), its queries can be neither read nor reset: skip this
      // frame's timestamps instead of waiting, which deadlocked during video playback.
      const u32 next = (slice + 1) % NumSlices;
@@ -1344,7 +1502,13 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.cpp b/gpu/sh
      if (paused) {
          Print();
          return;
-@@ -82,6 +102,7 @@
+     }
++    fill_index = 0;
++    ++sampled_frames;
+     slice = next;
+     if (pending[slice]) {
+         Collect(slice);
+@@ -82,6 +104,7 @@
  
  void GpuProfiler::Collect(u32 which) {
      const u32 count = used[which];
@@ -1352,7 +1516,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.cpp b/gpu/sh
      std::vector<u64> stamps(count);
      // BeginFrame only collects a slice the GPU has finished, so the results are there.
      const auto result = device.getQueryPoolResults(
-@@ -91,7 +112,7 @@
+@@ -91,7 +114,7 @@
          return;
      }
      for (u32 i = 0; i + 1 < count; ++i) {
@@ -1361,7 +1525,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.cpp b/gpu/sh
          auto& total = totals[keys[which][i]];
          total.ms += ms;
          ++total.segments;
-@@ -111,11 +132,13 @@
+@@ -111,13 +134,46 @@
      for (const auto& [key, total] : sorted) {
          sum += total.ms;
      }
@@ -1371,17 +1535,74 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.cpp b/gpu/sh
 +    std::fprintf(stderr, "GPU profile: %.2f ms/frame over %llu frames, %zu labels\n", sum / frames,
                  static_cast<unsigned long long>(frames), sorted.size());
 -    for (size_t i = 0; i < std::min<size_t>(sorted.size(), 30); ++i) {
-+    for (size_t i = 0; i < std::min<size_t>(sorted.size(), 15); ++i) {
++    // CPU-recorded draw counts are current. Retired timestamp slices lag behind.
++    std::fprintf(stderr, "GOW45 recorded sampledFrames=%u draws=%u depthOnly=%u\n",
++                 sampled_frames, sampled_draws, depth_draws);
++    std::vector<std::pair<u64,u32>> counts(material_draws.begin(), material_draws.end());
++    std::ranges::sort(counts, [](auto a, auto b){ return a.second > b.second; });
++    for (size_t i = 0; i < std::min<size_t>(counts.size(), 10); ++i)
++        std::fprintf(stderr, "GOW45 mrt5 ps=%llx draws=%u\n",
++                     (unsigned long long)counts[i].first, counts[i].second);
++    std::fprintf(stderr, "GOW45 runtime barrierCalls=%u imageBarriers=%u bufferCopyRegions=%u bytes=%llu\n",
++        barrier_calls, image_barriers, copy_regions, (unsigned long long)copy_bytes);
++    std::fprintf(stderr, "GOW45 CPU submits=%u totalsUs recorder=%.1f hostCopy=%.1f endAndThrottle=%.1f queueSubmit=%.1f\n",
++                 submits, recorder_us, copy_us, throttle_us, submit_us);
++    submits = 0;
++    recorder_us = copy_us = throttle_us = submit_us = 0;
++    barrier_calls = image_barriers = copy_regions = 0;
++    copy_bytes = 0;
++    sampled_draws = depth_draws = sampled_frames = 0;
++    material_draws.clear();
++    double mrt = 0, depth = 0, dispatch = 0, gaps = 0, fill = 0, tail = 0;
++    for (size_t i = 0; i < sorted.size(); ++i) {
          const auto& [key, total] = sorted[i];
 -        std::printf("  %6.3f ms/frame %5.1f/frame  %s\n", total.ms / frames,
++        const auto& label = described[key];
++        const double ms = total.ms / frames;
++        const bool focus = label.starts_with("dispatch cs 3961879c #");
++        if (focus) fill += ms;
++        else if (label.starts_with("after 3961879c")) tail += ms;
++        else if (label.starts_with("dispatch ")) dispatch += ms;
++        else if (label.starts_with("(between submissions")) gaps += ms;
++        else if (label.starts_with("pass ") && label.find("[] depth ") != std::string::npos) depth += ms;
++        else if (label.find("[R8G8B8A8Unorm A2B10G10R10UnormPack32 R8G8B8A8Unorm R16G16B16A16Sfloat R16G16Sfloat ]") != std::string::npos) mrt += ms;
++        if (i >= 20 && !focus) continue;
 +        std::fprintf(stderr, "  %6.3f ms/frame %5.1f/frame  %s\n", total.ms / frames,
                      double(total.segments) / frames, described[key].c_str());
      }
++    std::fprintf(stderr, "GOW45 all intervals ms/frame mrt5=%.3f depthOnly=%.3f cs396=%.3f after396=%.3f otherCs=%.3f submitGaps=%.3f other=%.3f\n",
++        mrt, depth, fill, tail, dispatch, gaps, sum/frames-mrt-depth-fill-tail-dispatch-gaps);
      totals.clear();
+     frames = 0;
+ }
 diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.h b/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.h
 --- a/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.h
 +++ b/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.h
-@@ -32,6 +32,7 @@
+@@ -29,9 +29,31 @@
+     }
+     static void Init(const Instance& instance, Scheduler& scheduler);
+ 
++    void NoteSubmit(double recording, double copies, double throttle, double submit) {
++        ++submits;
++        recorder_us += recording;
++        copy_us += copies;
++        throttle_us += throttle;
++        submit_us += submit;
++    }
++    void NoteBarrier(u32 images) {
++        if (!paused) { ++barrier_calls; image_barriers += images; }
++    }
++    void NoteCopy(u64 bytes) {
++        if (!paused) { ++copy_regions; copy_bytes += bytes; }
++    }
++    bool Sampling() const { return !paused; }
++    u32 NextFill() { return ++fill_index; }
++    void NoteDraw(u64 ps, u32 count) {
++        ++sampled_draws;
++        if (!count) ++depth_draws;
++        if (count == 5) ++material_draws[ps];
++    }
++
      /// Starts a segment labelled `key`; `describe` names it the first time the key is seen.
      template <typename Describe>
      void Mark(u64 key, Describe&& describe) {
@@ -1389,11 +1610,17 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.h b/gpu/shad
          if (!described.contains(key)) {
              described.emplace(key, describe());
          }
-@@ -74,7 +75,10 @@
+@@ -74,7 +96,16 @@
      std::array<u32, NumSlices> used{};
      std::array<bool, NumSlices> pending{};
      std::array<u64, NumSlices> ticks{}; ///< scheduler tick of each pending slice's last timestamp
 -    bool paused = false; ///< the next slice is still in flight: no timestamps this frame
++    u32 submits{};
++    double recorder_us{}, copy_us{}, throttle_us{}, submit_us{};
++    u64 copy_bytes{};
++    u32 barrier_calls{}, image_barriers{}, copy_regions{};
++    u32 fill_index{}, sampled_draws{}, depth_draws{}, sampled_frames{};
++    std::unordered_map<u64, u32> material_draws;
 +    u32 frame_counter = 0;
 +    u64 timestamp_mask = ~u64{0};
 +    unsigned overflow = 0, skipped = 0;
@@ -1424,11 +1651,10 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_instance.h b/gpu/shadps4/
 diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_instance.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_instance.cpp
 --- a/gpu/shadps4/video_core/renderer_vulkan/vk_instance.cpp
 +++ b/gpu/shadps4/video_core/renderer_vulkan/vk_instance.cpp
-@@ -288,7 +288,34 @@
+@@ -288,6 +288,33 @@
  
      // Optional
      maintenance_5 = add_extension(VK_KHR_MAINTENANCE_5_EXTENSION_NAME);
--    pipeline_binaries = maintenance_5 &&
 +    const bool requested_vrs = EmulatorSettingsImpl::Flag("GOW2018_MATERIAL_VRS", false);
 +    const auto rates = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPhysicalDeviceFragmentShadingRatesKHR;
 +    if (requested_vrs && rates &&
@@ -1455,11 +1681,10 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_instance.cpp b/gpu/shadps
 +    }
 +    std::fprintf(stderr, "GOW2018 material VRS: requested=%d supported2x2=%d\n",
 +                 int(requested_vrs), int(gow_material_vrs));
-+    // Existing application binary keys do not encode the shading rate.
-+    pipeline_binaries = !gow_material_vrs && maintenance_5 &&
++    // R45 stores coarse binaries separately from native-rate pipelines.
+     pipeline_binaries = maintenance_5 &&
          feature_chain.get<vk::PhysicalDeviceMaintenance5FeaturesKHR>().maintenance5 &&
          feature_chain.get<vk::PhysicalDevicePipelineBinaryFeaturesKHR>().pipelineBinaries &&
-         add_extension(VK_KHR_PIPELINE_BINARY_EXTENSION_NAME);
 @@ -659,6 +686,9 @@
          vk::PhysicalDeviceShaderMixedFloatDotProductFeaturesVALVE{
              .shaderMixedFloatDotProductFloat16AccFloat32 = true,
@@ -1491,7 +1716,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.cpp b/g
  #include <chrono>
  #include <utility>
  #include <boost/container/small_vector.hpp>
-@@ -411,8 +412,21 @@
+@@ -411,8 +412,37 @@
      // In practice, we use dynamic state for all of it.
      constexpr vk::PipelineDepthStencilStateCreateInfo depth_stencil_info = {};
  
@@ -1502,7 +1727,23 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.cpp b/g
 +    const bool material = ps_hash == 0xd4eee789 || ps_hash == 0xc34f87d7 ||
 +        ps_hash == 0x3b5bb927 || ps_hash == 0xad7f16ea || ps_hash == 0xf50915d7 ||
 +        ps_hash == 0x9775f639;
-+    const bool coarse = instance.GowMaterialVrs() && material && key.num_color_attachments == 5 &&
++    const auto* vertex = infos[u32(Shader::SwStage::Vertex)];
++    const u64 vs_hash = vertex ? vertex->pgm_hash : 0;
++    const bool selected_pair =
++        (vs_hash == 0x6183e5d0 && (ps_hash == 0xc313f335 || ps_hash == 0xaeb06794)) ||
++        (vs_hash == 0x02cd57bb && (ps_hash == 0xe0e41f5d || ps_hash == 0x22304504)) ||
++        (vs_hash == 0xf9f6e0ee && ps_hash == 0x4d59bde3) ||
++        (vs_hash == 0xe9c859f0 && ps_hash == 0xf2da155f);
++    const bool matching = selected_pair && key.num_color_attachments == 5 &&
++        pipeline_rendering_ci.depthAttachmentFormat == vk::Format::eD32SfloatS8Uint &&
++        color_formats[0] == vk::Format::eR8G8B8A8Unorm &&
++        color_formats[1] == vk::Format::eA2B10G10R10UnormPack32 &&
++        color_formats[2] == vk::Format::eR8G8B8A8Unorm &&
++        color_formats[3] == vk::Format::eR16G16B16A16Sfloat &&
++        color_formats[4] == vk::Format::eR16G16Sfloat &&
++        !attachments[0].blendEnable && !attachments[1].blendEnable &&
++        !attachments[2].blendEnable && !attachments[3].blendEnable && !attachments[4].blendEnable;
++    const bool coarse = instance.GowMaterialVrs() && (material || matching) && key.num_color_attachments == 5 &&
 +        sdata.multisampling.rasterizationSamples == vk::SampleCountFlagBits::e1 &&
 +        !sdata.multisampling.sampleShadingEnable && !needs_square_pass;
 +    vk::PipelineFragmentShadingRateStateCreateInfoKHR shading{};
@@ -1515,19 +1756,30 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.cpp b/g
          .stageCount = static_cast<u32>(shader_stages.size()),
          .pStages = shader_stages.data(),
          .pVertexInputState = !instance.IsVertexInputDynamicState() ? &vertex_input_info : nullptr,
-@@ -433,6 +447,19 @@
+@@ -429,10 +459,29 @@
+     };
+ 
+     const auto binary_directory = Common::FS::GetUserPath(Common::FS::PathType::CacheDir) /
+-        Common::ElfInfo::Instance().GameSerial() / "pipeline-binaries";
++        Common::ElfInfo::Instance().GameSerial() /
++        (coarse ? "pipeline-binaries-2x2" : "pipeline-binaries");
      auto [pipeline_result, pipe] =
          CreateCachedGraphicsPipeline(device, pipeline_cache, pipeline_info, key,
                                       instance.GetPipelineBinaryGlobalKey(), binary_directory);
 +    if (coarse && pipeline_result != vk::Result::eSuccess) {
 +        std::fprintf(stderr, "GOW2018 VRS fallback ps=%llx\n", (unsigned long long)ps_hash);
 +        pipeline_info.pNext = &pipeline_rendering_ci;
-+        auto retry = CreateCachedGraphicsPipeline(device, pipeline_cache, pipeline_info, key,
-+                                     instance.GetPipelineBinaryGlobalKey(), binary_directory);
++        auto retry = device.createGraphicsPipelineUnique(pipeline_cache, pipeline_info);
 +        auto [retry_result, retry_pipe] = std::move(retry);
 +        pipeline_result = retry_result;
 +        pipe = std::move(retry_pipe);
 +    } else if (coarse) {
++        if (matching) {
++            static std::atomic<unsigned> expanded{};
++            if (expanded.fetch_add(1,std::memory_order_relaxed) < 24)
++                std::fprintf(stderr,"GOW45 VRS extra ps=%llx vs=%llx\n",
++                             (unsigned long long)ps_hash,(unsigned long long)vs_hash);
++        }
 +        static std::atomic<unsigned> reported{};
 +        if (reported.fetch_add(1, std::memory_order_relaxed) < 16)
 +            std::fprintf(stderr, "GOW2018 VRS 2x2 material ps=%llx\n", (unsigned long long)ps_hash);
@@ -1535,3 +1787,136 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.cpp b/g
      ASSERT_MSG(pipeline_result == vk::Result::eSuccess, "Failed to create graphics pipeline: {}",
                 vk::to_string(pipeline_result));
      pipeline = std::move(pipe);
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
+@@ -638,6 +638,11 @@
+     u32 binary_version{};
+     meta.Read(binary_version);
+     if (binary_version != Serialization::GowShaderVersion()) {
++        static std::atomic<unsigned> incompatible{};
++        const auto n = 1 + incompatible.fetch_add(1, std::memory_order_relaxed);
++        if (n == 1 || (n & 255u) == 0)
++            std::fprintf(stderr, "GOW45 incompatible stage version=%u current=%u count=%u\n",
++                binary_version, Serialization::GowShaderVersion(), n);
+         return false;
+     }
+ 
+@@ -761,6 +766,10 @@
+ }
+ 
+ bool PipelineCache::LoadGraphicsPipeline(Serialization::Archive& ar) {
++    // A failed preload can otherwise leave the preceding stages in sel.
++    sel.infos.fill(nullptr);
++    sel.modules.fill(nullptr);
++    sel.fetch_shader.reset();
+     sel.graphics_key.Deserialize(ar);
+ 
+     GraphicsPipeline::SerializationSupport sdata{};
+@@ -822,6 +831,21 @@
+         return false;
+     }
+ 
++    // Reuse an already validated stage at its exact original permutation
++    // index before reading the same SPIR-V blob from storage again.
++    if (auto cached = program_cache.find(program->info.pgm_hash); cached != program_cache.end()) {
++        const auto& entries = cached.value()->modules;
++        if (perm_idx < entries.size() && entries[perm_idx].module &&
++            entries[perm_idx].spec == spec) {
++            static std::atomic<unsigned> reused{};
++            const auto n = 1 + reused.fetch_add(1, std::memory_order_relaxed);
++            if (n == 1 || (n & 255u) == 0)
++                std::fprintf(stderr, "GOW45 cached stage reads avoided=%u\n", n);
++            sel.infos[stage] = &cached.value()->info;
++            sel.modules[stage] = entries[perm_idx].module;
++            return true;
++        }
++    }
+     std::vector<u32> spv{};
+     Storage::DataBase::Instance().Load(Storage::BlobType::ShaderBinary,
+                                        fmt::format("{:#018x}_{}", program->info.pgm_hash, perm_idx),
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_runtime.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_runtime.cpp
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_runtime.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_runtime.cpp
+@@ -117,6 +117,8 @@
+ 
+     // gow3: many regions (HLE copy shaders) are tracked as one bounding range per buffer:
+     // conservative for barriers, and two tree lookups instead of two per region.
++    if (auto* p = GpuProfiler::Get(); p && p->Sampling() && p->Records(&scheduler))
++        for (const auto& region : copies) p->NoteCopy(region.size);
+     const bool bounded = copies.size() > 4;
+     u64 src_min = ~0ULL, src_max = 0, dst_min = ~0ULL, dst_max = 0;
+     if (bounded) {
+@@ -875,6 +877,8 @@
+     }
+ 
+     scheduler.EndRendering();
++    if (auto* p = GpuProfiler::Get(); p && p->Records(&scheduler))
++        p->NoteBarrier(dep_info.imageMemoryBarrierCount);
+     scheduler.Record([memory = memory_barrier, has_memory = dep_info.memoryBarrierCount != 0,
+                       images = scheduler.RecordData(std::span<const vk::ImageMemoryBarrier2>(
+                           image_barriers.data(), image_barriers.size()))](vk::CommandBuffer cmdbuf) {
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp
+@@ -128,10 +128,12 @@
+ }
+ 
+ void Scheduler::EndRendering() {
++    gow_compute = nullptr;
+     if (!is_rendering) {
+         return;
+     }
+     is_rendering = false;
++    gow_bound = nullptr;
+     Record([](vk::CommandBuffer cmdbuf) { cmdbuf.endRendering(); });
+ }
+ 
+@@ -431,9 +433,6 @@
+         return std::getenv("GOW3_ANDROID_PORT") != nullptr &&
+                !(opt_out && opt_out[0] == '1');
+     }();
+-    if (bounded_submit && signal_value > MaxAndroidInFlightSubmissions) {
+-        work_semaphore.Wait(signal_value - MaxAndroidInFlightSubmissions);
+-    }
+ 
+ #if TRACY_GPU_ENABLED
+     auto* profiler_ctx = instance.GetProfilerContext();
+@@ -452,10 +451,23 @@
+         // Until the next submission's first timestamp: mostly the GPU waiting for it.
+         profiler->Mark(0x5B317ull, [] { return std::string{"(between submissions: GPU idle)"}; });
+     }
++    // Queue pending CPU batches before blocking on the recorder. The
++    // submission still waits for every host copy and deferred fence.
++    Gow3Copy::FlushBatch();
++    const bool sample_submit = GpuProfiler::Get() && GpuProfiler::Get()->Records(this) &&
++                               GpuProfiler::Get()->Sampling();
++    using SubmitClock = std::chrono::steady_clock;
++    const auto submit_start = sample_submit ? SubmitClock::now() : SubmitClock::time_point{};
+     SyncRecording();
++    const auto recorded = sample_submit ? SubmitClock::now() : submit_start;
+     // Guest memory copies into staging read by this submission (copy threads).
+     WaitHostCopies();
++    const auto copied = sample_submit ? SubmitClock::now() : submit_start;
+     Check(current_cmdbuf.end());
++    // Finish CPU recording before throttling. Never submit a ninth buffer.
++    if (bounded_submit && signal_value > MaxAndroidInFlightSubmissions) {
++        work_semaphore.Wait(signal_value - MaxAndroidInFlightSubmissions);
++    }
+ 
+     const vk::Semaphore timeline = work_semaphore.Handle();
+     info.AddSignal(timeline, signal_value);
+@@ -484,7 +496,13 @@
+     };
+ 
+     ImGui::Core::TextureManager::Submit();
++    const auto ready = sample_submit ? SubmitClock::now() : submit_start;
+     auto submit_result = instance.GetGraphicsQueue().submit(submit_info, info.fence);
++    if (sample_submit) {
++        const auto us = [](auto dt) { return std::chrono::duration<double,std::micro>(dt).count(); };
++        GpuProfiler::Get()->NoteSubmit(us(recorded - submit_start), us(copied - recorded),
++                                       us(ready - copied), us(SubmitClock::now() - ready));
++    }
+     ASSERT_MSG(submit_result != vk::Result::eErrorDeviceLost, "Device lost during submit");
+ 
+     // On Android, completion is cached and advanced by the bounded wait

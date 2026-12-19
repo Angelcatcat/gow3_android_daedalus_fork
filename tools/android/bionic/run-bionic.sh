@@ -97,7 +97,7 @@ case "$(setting gow2018_readback_mode)" in
            [0-9]|1[0-5]) export GOW2018_LIGHT_MASK="$mask" ;;
            *) export GOW2018_LIGHT_MASK=3 ;;
        esac
-       if [ "$(setting gow2018_hdr_pipeline)" != 0 ]; then
+       if [ "$(setting gow2018_hdr_pipeline)" = async ]; then
            export GOW2018_HDR_PIPELINE=1 GOW2018_LIGHT_MASK=1
        fi ;;
     2) export GOW3_READBACKS=2 ;;

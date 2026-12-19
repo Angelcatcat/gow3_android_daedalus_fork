@@ -73,9 +73,9 @@ internal fun ModsScreen() {
             save(mapOf("gow2018_readback_mode" to "5"))
         }
         if (mode == "5") {
-            val hdrPipeline = ini["gow2018_hdr_pipeline"] != "0"
+            val hdrPipeline = ini["gow2018_hdr_pipeline"] == "async"
             Toggle(tr("HDR A assíncrono", "Asynchronous HDR A"), hdrPipeline) {
-                save(mapOf("gow2018_hdr_pipeline" to if (it) "1" else "0"))
+                save(mapOf("gow2018_hdr_pipeline" to if (it) "async" else "0"))
             }
             if (hdrPipeline) {
                 Text(tr("Usa só HDR A, com até um quadro de atraso. Desative para recuperar os grupos manuais. Reinicie o jogo ao alterar.",
@@ -117,7 +117,7 @@ internal fun ModsScreen() {
                 "Prefetch, larger batches and priority reads are paused outside Relaxed and Balanced modes."),color=colors.textMuted)
         }
         Choice(tr("Restaurar leituras e testes da R26","Reset readbacks and tests to R26"),false,Modifier.fillMaxWidth()) {
-            save(mapOf("gow2018_readback_mode" to "1", "gow2018_light_mask" to "3", "gow2018_hdr_pipeline" to "1", "gow2018_linear_images" to "1",
+            save(mapOf("gow2018_readback_mode" to "1", "gow2018_light_mask" to "3", "gow2018_hdr_pipeline" to "0", "gow2018_linear_images" to "1",
                 "gow2018_async_fault" to "0", "gow2018_prefetch" to "1",
                 "gow2018_inline_constants" to "1", "gow2018_defer" to "1",
                 "gow2018_test_const1k" to "0", "gow2018_test_upload" to "0",

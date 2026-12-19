@@ -1,10 +1,9 @@
 diff --git a/gpu/shadps4/video_core/amdgpu/liverpool.cpp b/gpu/shadps4/video_core/amdgpu/liverpool.cpp
-index 3cec068..9f5ee52 100644
 --- a/gpu/shadps4/video_core/amdgpu/liverpool.cpp
 +++ b/gpu/shadps4/video_core/amdgpu/liverpool.cpp
-@@ -113,11 +113,12 @@ Liverpool::~Liverpool() {
+@@ -113,11 +113,12 @@
  }
-
+ 
  void Liverpool::ProcessCommands() {
 -    if (num_commands && rasterizer) {
 -        rasterizer->DrainDrawPipe(Vulkan::DrawPipe::ReasonCommands); // gow3: commands touch the caches
@@ -19,9 +18,9 @@ index 3cec068..9f5ee52 100644
          Common::UniqueFunction<void> callback{};
          {
              std::scoped_lock lk{submit_mutex};
-@@ -299,6 +300,53 @@ bool PipelinedOpcode(PM4ItOpcode opcode) {
+@@ -299,6 +300,53 @@
  } // namespace
-
+ 
  namespace {
 +// Retain the pipe ID and payload across ring reuse. Only immediate
 +// stores are known before execution. Counters and GDS stay synchronous.
@@ -73,7 +72,7 @@ index 3cec068..9f5ee52 100644
  void SignalEop(const PM4CmdEventWriteEop& eop) {
      eop.SignalFence(
          [](void* address, u64 data, u32 num_bytes) {
-@@ -329,11 +377,14 @@ void RunEventWriteEop(Vulkan::Rasterizer& rasterizer, const u8* data) {
+@@ -329,11 +377,14 @@
      } else if (Vulkan::DrawPipe::OnStageB() && !Gow3Toggle::Disabled(Gow3Toggle::RecorderFences)) {
          // The draw recording thread does not wait: the Vulkan recording thread signals the
          // fence after the copies queued before it.
@@ -88,20 +87,104 @@ index 3cec068..9f5ee52 100644
          SignalEop(eop);
      }
  }
-@@ -1498,9 +1549,6 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
+@@ -554,6 +605,7 @@
+                 YIELD_CE();
+                 RESUME_CE(task);
+             }
++            task.handle.destroy();
+             break;
+         }
+         default:
+@@ -837,6 +889,18 @@
+ 
+         const auto* header = reinterpret_cast<const PM4Header*>(dcb.data());
+         const u32 type = header->type;
++        // Do not interpret payload words as fresh headers or scan for an arbitrary
++        // restart point. End only this list through normal CE and draw retirement.
++        if (type < 2 || (type == 3 && u64(header->type3.NumWords()) + 1 > dcb.size())) {
++            static std::atomic<unsigned> bad_lists{};
++            const auto n = bad_lists.fetch_add(1, std::memory_order_relaxed);
++            if (n < 12 || (n & 255u) == 0)
++                std::fprintf(stderr, "GOW2018 PM4: rejected list=%u seq=%llu depth=%d offsetDW=%zu remaining=%zu word=%08x type=%u\n",
++                    n + 1, (unsigned long long)seq, dcb_depth,
++                    size_t((reinterpret_cast<uintptr_t>(header) - base_addr) / sizeof(u32)),
++                    dcb.size(), unsigned(dcb.front()), unsigned(type));
++            break;
++        }
+ 
+         switch (type) {
+         default:
+@@ -1389,8 +1453,28 @@
+             }
+             case PM4ItOpcode::IndirectBuffer: {
+                 const auto* indirect_buffer = reinterpret_cast<const PM4CmdIndirectBuffer*>(header);
+-                auto task = ProcessGraphics(
+-                    {indirect_buffer->Address<const u32>(), indirect_buffer->ib_size}, {});
++                if ((u64(count) + 1) * sizeof(u32) < sizeof(PM4CmdIndirectBuffer) || dcb_depth >= 32) {
++                    std::fprintf(stderr, "GOW2018 PM4: short or recursive IB depth=%d count=%u\n", dcb_depth, count);
++                    break;
++                }
++                const auto* data = indirect_buffer->Address<const u32>();
++                const size_t words = indirect_buffer->ib_size.Value();
++                if (!words) break;
++                if (!data) {
++                    std::fprintf(stderr, "GOW2018 PM4: null IB words=%zu\n", words);
++                    break;
++                }
++                // Snapshot at execution, after pending writes, not at top-level submit.
++                const auto addr = reinterpret_cast<VAddr>(data);
++                if (rasterizer && !rasterizer->DrawPipeIdle() &&
++                    !rasterizer->CanReadCommands(addr, words * sizeof(u32))) {
++                    rasterizer->DrainDrawPipe(static_cast<u32>(opcode));
++                    rasterizer->WaitDeferredSignals();
++                }
++                std::unique_ptr<u32[]> snapshot(new u32[words]);
++                std::memcpy(snapshot.get(), data, words * sizeof(u32));
++                auto task = ProcessGraphics({snapshot.get(), words}, {});
++                task.handle.promise().gfx_words = std::move(snapshot);
+                 // Tasks start suspended: the nested body (and its scan) runs on this resume.
+                 g_dcb_depth = dcb_depth + 1;
+                 RESUME_GFX(task);
+@@ -1400,6 +1484,7 @@
+                     YIELD_GFX();
+                     RESUME_GFX(task);
+                 }
++                task.handle.destroy();
+                 break;
+             }
+             case PM4ItOpcode::IncrementDeCounter: {
+@@ -1438,7 +1523,7 @@
+                 const auto* cond_exec = reinterpret_cast<const PM4CmdCondExec*>(header);
+                 if (ShouldSkipCondExec(*cond_exec)) {
+                     dcb = NextPacket(dcb,
+-                                     header->type3.NumWords() + 1 + cond_exec->exec_count.Value());
++                                     count + 1 + cond_exec->exec_count.Value());
+                     continue;
+                 }
+                 break;
+@@ -1447,7 +1532,7 @@
+                 UNREACHABLE_MSG("Unknown PM4 type 3 opcode {:#x} with count {}",
+                                 static_cast<u32>(opcode), count);
+             }
+-            dcb = NextPacket(dcb, header->type3.NumWords() + 1);
++            dcb = NextPacket(dcb, count + 1);
+             break;
+         }
+     }
+@@ -1498,9 +1583,6 @@
      size_t acb_size = acb.size_bytes();
      while (!acb.empty()) {
          ProcessCommands();
 -        if (rasterizer) {
 -            rasterizer->DrainDrawPipe(Vulkan::DrawPipe::ReasonCompute); // gow3: compute work uses the caches
 -        }
-
+ 
          auto* header = reinterpret_cast<const PM4Header*>(acb.data());
          u32 next_dw_off = header->type3.NumWords() + 1;
-@@ -1543,6 +1591,61 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
-
+@@ -1543,6 +1625,61 @@
+ 
          const PM4ItOpcode opcode = header->type3.opcode;
-
+ 
 +        // Decide after reconstructing a packet split at the ring boundary.
 +        // The recorder consumes register snapshots. Direct and indirect
 +        // dispatches enqueue snapshots or drain themselves on the serial path.
@@ -159,8 +242,16 @@ index 3cec068..9f5ee52 100644
 +
          // Draw predication belongs to the graphics queue; compute queue packets execute as-is.
          packet_predicated = false;
-
-@@ -1731,12 +1834,45 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
+ 
+@@ -1562,6 +1699,7 @@
+                 YIELD_ASC(vqid);
+                 RESUME_ASC(task, vqid);
+             }
++            task.handle.destroy();
+             break;
+         }
+         case PM4ItOpcode::DmaData: {
+@@ -1731,12 +1869,45 @@
          case PM4ItOpcode::WaitRegMem: {
              const auto* wait_reg_mem = reinterpret_cast<const PM4CmdWaitRegMem*>(header);
              ASSERT(wait_reg_mem->engine.Value() == PM4CmdWaitRegMem::Engine::Me);
@@ -206,6 +297,51 @@ index 3cec068..9f5ee52 100644
              // gow3: copies deferred to the recording thread precede writes the guest sees, and
              // so do graphics fences deferred to it (the pipe was drained before this packet).
              if (rasterizer) {
+@@ -1824,8 +1995,14 @@
+ void Liverpool::SubmitGfx(std::span<const u32> dcb, std::span<const u32> ccb) {
+     auto& queue = mapped_queues[GfxQueueId];
+ 
+-    if (EmulatorSettings.IsCopyGpuBuffers()) {
+-        std::tie(dcb, ccb) = CopyCmdBuffers(dcb, ccb);
++    std::unique_ptr<u32[]> owned;
++    if (EmulatorSettings.IsCopyGpuBuffers() && (!dcb.empty() || !ccb.empty())) {
++        const size_t words = dcb.size() + ccb.size();
++        owned.reset(new u32[words]);
++        if (!dcb.empty()) std::memcpy(owned.get(), dcb.data(), dcb.size_bytes());
++        if (!ccb.empty()) std::memcpy(owned.get() + dcb.size(), ccb.data(), ccb.size_bytes());
++        dcb = std::span<const u32>{owned.get(), dcb.size()};
++        ccb = std::span<const u32>{owned.get() + dcb.size(), ccb.size()};
+     }
+ 
+     // The copy for the draw preparation workers is made before taking the queue lock, which
+@@ -1841,6 +2018,7 @@
+             draw_prep->Enqueue(seq, std::move(prep_submission));
+         }
+         auto task = ProcessGraphics(dcb, ccb, seq);
++        task.handle.promise().gfx_words = std::move(owned);
+         queue.submits.emplace(task.handle);
+     }
+ 
+diff --git a/gpu/shadps4/video_core/amdgpu/liverpool.h b/gpu/shadps4/video_core/amdgpu/liverpool.h
+--- a/gpu/shadps4/video_core/amdgpu/liverpool.h
++++ b/gpu/shadps4/video_core/amdgpu/liverpool.h
+@@ -15,6 +15,7 @@
+ #include <span>
+ #include <thread>
+ #include <vector>
++#include <memory>
+ #include <queue>
+ 
+ #include "common/assert.h"
+@@ -202,6 +203,8 @@
+ private:
+     struct Task {
+         struct promise_type {
++            // Submission data must survive queue offset resets and coroutine suspension.
++            std::unique_ptr<u32[]> gfx_words;
+             auto get_return_object() {
+                 Task task{};
+                 task.handle = std::coroutine_handle<promise_type>::from_promise(*this);
 diff --git a/gpu/shadps4/video_core/buffer_cache/buffer_cache.cpp b/gpu/shadps4/video_core/buffer_cache/buffer_cache.cpp
 index 8b3c8aa..ccd58c3 100644
 --- a/gpu/shadps4/video_core/buffer_cache/buffer_cache.cpp
@@ -1151,3 +1287,251 @@ index 1fab09f..2ce8985 100644
 
      /// Whether a render pass with exactly this state is open.
      [[nodiscard]] bool IsRenderingWith(const RenderState& state) const {
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.cpp
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.cpp
+@@ -14,7 +14,18 @@
+     if (!env || env[0] != '1' || instance_ptr) {
+         return;
+     }
+-    instance_ptr = new GpuProfiler(instance, scheduler);
++    const auto families = instance.GetPhysicalDevice().getQueueFamilyProperties();
++    const auto index = instance.GetGraphicsQueueFamilyIndex();
++    if (index >= families.size() || !families[index].timestampValidBits ||
++        !instance.IsHostQueryResetSupported()) {
++        std::fprintf(stderr, "GOW2018 GPU profile: timestamps or query reset unavailable\n");
++        return;
++    }
++    auto* profiler = new GpuProfiler(instance, scheduler);
++    if (!profiler->pool) { delete profiler; return; }
++    const u32 bits = families[index].timestampValidBits;
++    if (bits < 64) profiler->timestamp_mask = (u64{1} << bits) - 1;
++    instance_ptr = profiler;
+ }
+ 
+ GpuProfiler::GpuProfiler(const Instance& instance, Scheduler& scheduler_)
+@@ -23,7 +34,12 @@
+         .queryType = vk::QueryType::eTimestamp,
+         .queryCount = NumSlices * SliceQueries,
+     };
+-    pool = Check<"create timestamp query pool">(device.createQueryPoolUnique(info));
++    auto [status, queries] = device.createQueryPoolUnique(info);
++    if (status != vk::Result::eSuccess) {
++        std::fprintf(stderr, "GOW2018 GPU profile: pool unavailable\n");
++        return;
++    }
++    pool = std::move(queries);
+     device.resetQueryPool(*pool, 0, NumSlices * SliceQueries);
+     period_ns = instance.GetPhysicalDevice().getProperties().limits.timestampPeriod;
+     for (auto& k : keys) {
+@@ -48,6 +64,8 @@
+ }
+ 
+ void GpuProfiler::BeginFrame() {
++    // Sample every 23rd frame. Do not reset a slice until its submission retires.
++    const bool sample = (++frame_counter % 23) == 1;
+     // Close the frame: one more timestamp without a label.
+     if (!paused && used[slice] > 0 && used[slice] < SliceQueries) {
+         scheduler.EndRendering();
+@@ -62,7 +80,9 @@
+     // buffer is not even submitted), its queries can be neither read nor reset: skip this
+     // frame's timestamps instead of waiting, which deadlocked during video playback.
+     const u32 next = (slice + 1) % NumSlices;
+-    paused = pending[next] && !scheduler.IsFree(ticks[next]);
++    const bool in_flight = pending[next] && !scheduler.IsFree(ticks[next]);
++    if (sample && in_flight) ++skipped;
++    paused = !sample || in_flight;
+     if (paused) {
+         Print();
+         return;
+@@ -82,6 +102,7 @@
+ 
+ void GpuProfiler::Collect(u32 which) {
+     const u32 count = used[which];
++    if (count >= SliceQueries) { ++overflow; return; }
+     std::vector<u64> stamps(count);
+     // BeginFrame only collects a slice the GPU has finished, so the results are there.
+     const auto result = device.getQueryPoolResults(
+@@ -91,7 +112,7 @@
+         return;
+     }
+     for (u32 i = 0; i + 1 < count; ++i) {
+-        const double ms = double(stamps[i + 1] - stamps[i]) * period_ns / 1e6;
++        const double ms = double((stamps[i + 1] - stamps[i]) & timestamp_mask) * period_ns / 1e6;
+         auto& total = totals[keys[which][i]];
+         total.ms += ms;
+         ++total.segments;
+@@ -111,11 +132,13 @@
+     for (const auto& [key, total] : sorted) {
+         sum += total.ms;
+     }
+-    std::printf("GPU profile: %.2f ms/frame over %llu frames, %zu labels\n", sum / frames,
++    std::fprintf(stderr, "GOW2018 GPU intervals: sample=1/23 skipped=%u overflow=%u inclCopiesBarriersGaps=1\n", skipped, overflow);
++    skipped = overflow = 0;
++    std::fprintf(stderr, "GPU profile: %.2f ms/frame over %llu frames, %zu labels\n", sum / frames,
+                 static_cast<unsigned long long>(frames), sorted.size());
+-    for (size_t i = 0; i < std::min<size_t>(sorted.size(), 30); ++i) {
++    for (size_t i = 0; i < std::min<size_t>(sorted.size(), 15); ++i) {
+         const auto& [key, total] = sorted[i];
+-        std::printf("  %6.3f ms/frame %5.1f/frame  %s\n", total.ms / frames,
++        std::fprintf(stderr, "  %6.3f ms/frame %5.1f/frame  %s\n", total.ms / frames,
+                     double(total.segments) / frames, described[key].c_str());
+     }
+     totals.clear();
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.h b/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.h
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.h
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.h
+@@ -32,6 +32,7 @@
+     /// Starts a segment labelled `key`; `describe` names it the first time the key is seen.
+     template <typename Describe>
+     void Mark(u64 key, Describe&& describe) {
++        if (paused) return;
+         if (!described.contains(key)) {
+             described.emplace(key, describe());
+         }
+@@ -74,7 +75,10 @@
+     std::array<u32, NumSlices> used{};
+     std::array<bool, NumSlices> pending{};
+     std::array<u64, NumSlices> ticks{}; ///< scheduler tick of each pending slice's last timestamp
+-    bool paused = false; ///< the next slice is still in flight: no timestamps this frame
++    u32 frame_counter = 0;
++    u64 timestamp_mask = ~u64{0};
++    unsigned overflow = 0, skipped = 0;
++    bool paused = true; ///< the next slice is still in flight: no timestamps this frame
+     std::unordered_map<u64, std::string> described;
+     struct Total {
+         double ms = 0;
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_instance.h b/gpu/shadps4/video_core/renderer_vulkan/vk_instance.h
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_instance.h
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_instance.h
+@@ -66,6 +66,8 @@
+     }
+ 
+     /// Returns the Vulkan device
++    bool GowMaterialVrs() const { return gow_material_vrs; }
++
+     vk::Device GetDevice() const {
+         return *device;
+     }
+@@ -567,6 +569,7 @@
+     std::vector<std::string> available_extensions;
+     std::unordered_map<vk::Format, vk::FormatProperties3> format_properties;
+     TracyVkCtx profiler_context{};
++    bool gow_material_vrs{};
+     u32 queue_family_index{0};
+     bool custom_border_color{};
+     bool fragment_shader_barycentric{};
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_instance.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_instance.cpp
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_instance.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_instance.cpp
+@@ -288,7 +288,34 @@
+ 
+     // Optional
+     maintenance_5 = add_extension(VK_KHR_MAINTENANCE_5_EXTENSION_NAME);
+-    pipeline_binaries = maintenance_5 &&
++    const bool requested_vrs = EmulatorSettingsImpl::Flag("GOW2018_MATERIAL_VRS", false);
++    const auto rates = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPhysicalDeviceFragmentShadingRatesKHR;
++    if (requested_vrs && rates &&
++        std::find(available_extensions.begin(), available_extensions.end(),
++                  VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME) != available_extensions.end()) {
++        const auto query = physical_device.getFeatures2<vk::PhysicalDeviceFeatures2,
++            vk::PhysicalDeviceFragmentShadingRateFeaturesKHR>();
++        uint32_t count = 0;
++        if (query.get<vk::PhysicalDeviceFragmentShadingRateFeaturesKHR>().pipelineFragmentShadingRate &&
++            rates(physical_device, &count, nullptr) == VK_SUCCESS && count && count <= 128) {
++            std::vector<VkPhysicalDeviceFragmentShadingRateKHR> list(count);
++            for (auto& rate : list)
++                rate.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_KHR;
++            if (rates(physical_device, &count, list.data()) == VK_SUCCESS) {
++                for (const auto& rate : list) {
++                    if (rate.fragmentSize.width == 2 && rate.fragmentSize.height == 2 &&
++                        (rate.sampleCounts & VK_SAMPLE_COUNT_1_BIT)) {
++                        gow_material_vrs = add_extension(VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME);
++                        break;
++                    }
++                }
++            }
++        }
++    }
++    std::fprintf(stderr, "GOW2018 material VRS: requested=%d supported2x2=%d\n",
++                 int(requested_vrs), int(gow_material_vrs));
++    // Existing application binary keys do not encode the shading rate.
++    pipeline_binaries = !gow_material_vrs && maintenance_5 &&
+         feature_chain.get<vk::PhysicalDeviceMaintenance5FeaturesKHR>().maintenance5 &&
+         feature_chain.get<vk::PhysicalDevicePipelineBinaryFeaturesKHR>().pipelineBinaries &&
+         add_extension(VK_KHR_PIPELINE_BINARY_EXTENSION_NAME);
+@@ -659,6 +686,9 @@
+         vk::PhysicalDeviceShaderMixedFloatDotProductFeaturesVALVE{
+             .shaderMixedFloatDotProductFloat16AccFloat32 = true,
+         },
++        vk::PhysicalDeviceFragmentShadingRateFeaturesKHR{
++            .pipelineFragmentShadingRate = gow_material_vrs,
++        },
+         vk::PhysicalDeviceConditionalRenderingFeaturesEXT{
+             .conditionalRendering = true,
+         },
+@@ -729,6 +759,9 @@
+         device_chain.unlink<vk::PhysicalDeviceConditionalRenderingFeaturesEXT>();
+     }
+ 
++    if (!gow_material_vrs) {
++        device_chain.unlink<vk::PhysicalDeviceFragmentShadingRateFeaturesKHR>();
++    }
+     auto [device_result, dev] = physical_device.createDeviceUnique(device_chain.get());
+     if (device_result != vk::Result::eSuccess) {
+         LOG_CRITICAL(Render_Vulkan, "Failed to create device: {}", vk::to_string(device_result));
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
+@@ -3,6 +3,7 @@
+ 
+ #include <algorithm>
+ #include <atomic>
++#include <cstdio>
+ #include <chrono>
+ #include <utility>
+ #include <boost/container/small_vector.hpp>
+@@ -411,8 +412,21 @@
+     // In practice, we use dynamic state for all of it.
+     constexpr vk::PipelineDepthStencilStateCreateInfo depth_stencil_info = {};
+ 
+-    const vk::GraphicsPipelineCreateInfo pipeline_info = {
+-        .pNext = &pipeline_rendering_ci,
++    const auto* fragment = infos[u32(Shader::SwStage::Fragment)];
++    const u64 ps_hash = fragment ? fragment->pgm_hash : 0;
++    const bool material = ps_hash == 0xd4eee789 || ps_hash == 0xc34f87d7 ||
++        ps_hash == 0x3b5bb927 || ps_hash == 0xad7f16ea || ps_hash == 0xf50915d7 ||
++        ps_hash == 0x9775f639;
++    const bool coarse = instance.GowMaterialVrs() && material && key.num_color_attachments == 5 &&
++        sdata.multisampling.rasterizationSamples == vk::SampleCountFlagBits::e1 &&
++        !sdata.multisampling.sampleShadingEnable && !needs_square_pass;
++    vk::PipelineFragmentShadingRateStateCreateInfoKHR shading{};
++    shading.pNext = &pipeline_rendering_ci;
++    shading.fragmentSize = vk::Extent2D{2, 2};
++    shading.combinerOps[0] = vk::FragmentShadingRateCombinerOpKHR::eKeep;
++    shading.combinerOps[1] = vk::FragmentShadingRateCombinerOpKHR::eKeep;
++    vk::GraphicsPipelineCreateInfo pipeline_info = {
++        .pNext = coarse ? static_cast<const void*>(&shading) : static_cast<const void*>(&pipeline_rendering_ci),
+         .stageCount = static_cast<u32>(shader_stages.size()),
+         .pStages = shader_stages.data(),
+         .pVertexInputState = !instance.IsVertexInputDynamicState() ? &vertex_input_info : nullptr,
+@@ -433,6 +447,19 @@
+     auto [pipeline_result, pipe] =
+         CreateCachedGraphicsPipeline(device, pipeline_cache, pipeline_info, key,
+                                      instance.GetPipelineBinaryGlobalKey(), binary_directory);
++    if (coarse && pipeline_result != vk::Result::eSuccess) {
++        std::fprintf(stderr, "GOW2018 VRS fallback ps=%llx\n", (unsigned long long)ps_hash);
++        pipeline_info.pNext = &pipeline_rendering_ci;
++        auto retry = CreateCachedGraphicsPipeline(device, pipeline_cache, pipeline_info, key,
++                                     instance.GetPipelineBinaryGlobalKey(), binary_directory);
++        auto [retry_result, retry_pipe] = std::move(retry);
++        pipeline_result = retry_result;
++        pipe = std::move(retry_pipe);
++    } else if (coarse) {
++        static std::atomic<unsigned> reported{};
++        if (reported.fetch_add(1, std::memory_order_relaxed) < 16)
++            std::fprintf(stderr, "GOW2018 VRS 2x2 material ps=%llx\n", (unsigned long long)ps_hash);
++    }
+     ASSERT_MSG(pipeline_result == vk::Result::eSuccess, "Failed to create graphics pipeline: {}",
+                vk::to_string(pipeline_result));
+     pipeline = std::move(pipe);

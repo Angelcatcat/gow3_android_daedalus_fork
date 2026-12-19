@@ -59,123 +59,38 @@ internal fun ModsScreen() {
         }
         Text(tr("Para falhas ao abrir o jogo. Usa um compilador e pode causar engasgos. Reinicie o jogo.",
             "For startup crashes. Uses one compiler worker and may cause stutter. Restart the game."), color=colors.textMuted)
-        val mode = ini["gow2018_readback_mode"]?.takeIf { it in listOf("0","1","2","3","5") } ?: "1"
-        Text(tr("Leitura da GPU · Readback Mode", "GPU readback mode"), color=colors.textPrimary)
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(5.dp)) {
-            for ((v,label) in listOf("0" to tr("0 · Off","0 · Off"), "1" to "1 · Relaxed", "2" to "2 · Precise")) {
-                Choice(label,mode==v,Modifier.weight(1f)) { save(mapOf("gow2018_readback_mode" to v)) }
+        Text(tr("Iluminação e GPU", "Lighting and GPU"),color=colors.gold,fontWeight=FontWeight.Bold)
+        val balanced = ini["gow2018_readback_mode"] == "3"
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+            Choice(tr("5 · HDR A assíncrono","5 · Async HDR A"),!balanced,Modifier.weight(1f)) {
+                save(mapOf("gow2018_readback_mode" to "5"))
+            }
+            Choice(tr("3 · Equilibrado","3 · Balanced"),balanced,Modifier.weight(1f)) {
+                save(mapOf("gow2018_readback_mode" to "3"))
             }
         }
-        Choice(tr("3 · Equilibrado (experimental)", "3 · Balanced (experimental)"),mode=="3",Modifier.fillMaxWidth()) {
-            save(mapOf("gow2018_readback_mode" to "3"))
+        Text(tr("O modo 5 usa a iluminação do quadro anterior. Se a exposição oscilar, teste o modo 3.",
+            "Mode 5 uses lighting from the previous frame. Try mode 3 if exposure flickers."),color=colors.textMuted)
+        Toggle(tr("Turnip · VRS 2×2 em materiais","Turnip · 2×2 material shading"),ini["gow2018_material_vrs"] != "0") {
+            save(mapOf("gow2018_material_vrs" to if(it) "1" else "0"))
         }
-        Choice(tr("5 · Iluminação seletiva (teste)", "5 · Selective lighting (test)"),mode=="5",Modifier.fillMaxWidth()) {
-            save(mapOf("gow2018_readback_mode" to "5"))
+        Text(tr("Reduz o trabalho em materiais compatíveis. Pode suavizar detalhes. A resolução da tela e a interface são mantidas.",
+            "Reduces work on supported materials. Fine detail may soften. Screen resolution and UI stay unchanged."),color=colors.textMuted)
+        Toggle(tr("Medir tempo da GPU por passe","Measure GPU time per pass"),ini["gow2018_gpu_timing"] != "0") {
+            save(mapOf("gow2018_gpu_timing" to if(it) "1" else "0"))
         }
-        if (mode == "5") {
-            val hdrPipeline = ini["gow2018_hdr_pipeline"] == "async"
-            Toggle(tr("HDR A assíncrono", "Asynchronous HDR A"), hdrPipeline) {
-                save(mapOf("gow2018_hdr_pipeline" to if (it) "async" else "0"))
-            }
-            if (hdrPipeline) {
-                Text(tr("Usa só HDR A, com até um quadro de atraso. Desative para recuperar os grupos manuais. Reinicie o jogo ao alterar.",
-                    "Uses HDR A alone with up to one frame of delay. Turn off to restore manual groups. Restart the game after changes."), color=colors.textMuted)
-            } else {
-                val mask = ini["gow2018_light_mask"]?.toIntOrNull()?.takeIf { it in 0..15 } ?: 3
-                for ((bit, label) in listOf(1 to tr("HDR A · saída de 16 bytes","HDR A · 16-byte output"), 2 to tr("HDR B · buffers do modo 3","HDR B · mode 3 buffers"),
-                    4 to tr("Composição HDR","HDR composition"), 8 to tr("Luz da cena","Scene lighting"))) {
-                    Toggle(label, (mask and bit) != 0) { on ->
-                        val updated = if (on) mask or bit else mask and bit.inv()
-                        save(mapOf("gow2018_light_mask" to updated.toString()))
-                    }
-                }
-            }
-        }
-        if (mode == "3") {
-            Text(tr("A captura manual da GPU registra páginas copiadas e buffers dos shaders. Exporte os logs após capturar.",
-                "Manual GPU capture records copied pages and shader buffers. Export logs after capture."), color=colors.textMuted)
-        }
-        Toggle(tr("Leitura de imagens lineares", "Readback Linear Images"), ini["gow2018_linear_images"] != "0") {
-            save(mapOf("gow2018_linear_images" to if(it) "1" else "0"))
-        }
-        if (mode != "0" && mode != "5") {
-            Toggle("Async Fault", ini["gow2018_async_fault"] == "1") {
-                save(mapOf("gow2018_async_fault" to if(it) "1" else "0"))
-            }
-            Text(tr("A thread que acessou a memória aguarda os dados e libera a fila da GPU. Reinicie o jogo após alterar.",
-                "The requesting thread waits for data while the GPU queue continues. Restart after changing."), color=colors.textMuted)
-        } else if (mode == "0") {
-            Text(tr("Off pode causar erros gráficos. Async Fault fica inativo.",
-                "Off may cause visual errors. Async Fault is inactive."), color=colors.textMuted)
-        }
-        if (mode == "1" || mode == "3") {
-            Toggle(tr("Leitura antecipada de buffers", "Buffer prefetch"), ini["gow2018_prefetch"] != "0") {
-                save(mapOf("gow2018_prefetch" to if(it) "1" else "0"))
-            }
-        } else {
-            Text(tr("Leitura antecipada, lotes maiores e leituras prioritárias ficam pausados fora dos modos Relaxed e Equilibrado.",
-                "Prefetch, larger batches and priority reads are paused outside Relaxed and Balanced modes."),color=colors.textMuted)
-        }
-        Choice(tr("Restaurar leituras e testes da R26","Reset readbacks and tests to R26"),false,Modifier.fillMaxWidth()) {
-            save(mapOf("gow2018_readback_mode" to "1", "gow2018_light_mask" to "3", "gow2018_hdr_pipeline" to "0", "gow2018_linear_images" to "1",
-                "gow2018_async_fault" to "0", "gow2018_prefetch" to "1",
-                "gow2018_inline_constants" to "1", "gow2018_defer" to "1",
-                "gow2018_test_const1k" to "0", "gow2018_test_upload" to "0",
-                "gow2018_test_batch4" to "0", "gow2018_test_pipe" to "0",
-                "gow2018_test_labels" to "0", "gow2018_test_ib" to "0", "gow2018_test_urgent" to "0"))
-        }
-        Text(tr("Desempenho experimental", "Experimental performance"), color=colors.textPrimary)
-        Text(tr("Desligue todos os testes para usar a GPU da R26. Altere uma opção por vez e reinicie o jogo.",
-            "Turn all tests off for the R26 GPU. Change one option at a time and restart the game."), color=colors.textMuted)
-        Toggle(tr("Constantes de 257 B a 1 KiB", "Constants from 257 B to 1 KiB"), ini["gow2018_test_const1k"] == "1") {
-            save(mapOf("gow2018_test_const1k" to if(it) "1" else "0"))
-        }
-        Toggle(tr("Cópias em segundo plano a partir de 128 KiB", "Background uploads from 128 KiB"), ini["gow2018_test_upload"] == "1") {
-            save(mapOf("gow2018_test_upload" to if(it) "1" else "0"))
-        }
-        Text(tr("Os lotes maiores e as leituras prioritárias exigem leitura antecipada.", "Larger batches and priority reads require buffer prefetch."), color=colors.textMuted)
-        Toggle(tr("Até 4 leituras por lote", "Up to 4 prefetches per batch"), ini["gow2018_test_batch4"] == "1") {
-            save(mapOf("gow2018_test_batch4" to if(it) "1" else "0"))
-        }
-        Toggle(tr("Preparação paralela de desenhos", "Parallel draw preparation"), ini["gow2018_test_pipe"] == "1") {
+        Text(tr("Amostra um quadro a cada 23. O resultado aparece nos logs. Reinicie o jogo após alterar.",
+            "Samples one frame in 23. Results appear in the logs. Restart the game after changes."),color=colors.textMuted)
+        Toggle(tr("Preparação paralela de desenhos", "Parallel draw preparation"), ini["gow2018_test_pipe"] != "0") {
             save(mapOf("gow2018_test_pipe" to if(it) "1" else "0"))
-        }
-        if (ini["gow2018_test_pipe"] == "1") {
-            Text(tr("Testes da fila paralela", "Parallel queue tests"), color=colors.textMuted)
-            Toggle(tr("ReleaseMem em fila com confirmação", "Ordered ReleaseMem with confirmation"), ini["gow2018_test_labels"] == "1") {
-                save(mapOf("gow2018_test_labels" to if(it) "1" else "0"))
-            }
-            Toggle(tr("IndirectBuffer sem espera quando seguro", "Skip safe IndirectBuffer waits"), ini["gow2018_test_ib"] == "1") {
-                save(mapOf("gow2018_test_ib" to if(it) "1" else "0"))
-            }
-            Toggle(tr("Leituras prioritárias na fila paralela", "Priority readbacks on the parallel queue"), ini["gow2018_test_urgent"] == "1") {
-                save(mapOf("gow2018_test_urgent" to if(it) "1" else "0"))
-            }
-        }
-        Toggle(tr("Cópia direta de constantes pequenas", "Direct copy of small constants"), ini["gow2018_inline_constants"] != "0") {
-            save(mapOf("gow2018_inline_constants" to if(it) "1" else "0"))
-        }
-        Toggle(tr("Leitura assíncrona de imagens", "Asynchronous image readback"), ini["gow2018_defer"] != "0") {
-            save(mapOf("gow2018_defer" to if(it) "1" else "0"))
         }
         Toggle(tr("Turnip · Desativar LRZ", "Turnip · Disable LRZ"), ini["gow2018_depth_fix"] != "0") {
             save(mapOf("gow2018_depth_fix" to if(it) "1" else "0"))
         }
-        Text(tr("Reinicie o jogo após alterar. Desligue para restaurar o modo de profundidade da R15.",
-            "Restart the game after changing. Turn off to restore R15 depth behavior."), color=colors.textMuted)
-        Toggle(tr("Correção de iluminação (DMA)", "Lighting fix (DMA)"), ini["gow2018_dma"] != "0") {
-            save(mapOf("gow2018_dma" to if(it) "1" else "0"))
-        }
-        Toggle(tr("Tabelas dinâmicas de texturas", "Dynamic texture tables"), ini["gow2018_shader_tables"] != "0") {
-            save(mapOf("gow2018_shader_tables" to if(it) "1" else "0"))
-        }
-        Text(tr("Desative para usar a leitura da R12. Reinicie o jogo após alterar.",
-            "Disable for R12 reads. Restart the game after changing."), color=colors.textMuted)
         Text(tr("Perfis do Bachata","Bachata presets"),color=colors.gold,fontWeight=FontWeight.Bold)
         for ((label,mode,reduced) in listOf(
             Triple(tr("720p · Gráficos baixos","720p · Low graphics"),"720p",true),
-            Triple(tr("540p · Gráficos baixos","540p · Low graphics"),"540p",true),
-            Triple(tr("540p · Perfil de regressão","540p · Regression preset"),"540p",false))) {
+            Triple(tr("540p · Gráficos baixos","540p · Low graphics"),"540p",true))) {
             val profile = mapOf("render_resolution" to mode,"gow2018_fog_off" to if(reduced) "1" else "0",
                 "gow2018_shadows" to if(reduced) "sun" else "all","gow2018_low" to "0","fps_limit" to "30")
             val selected = fps=="30" && res==mode && fogOff==reduced && shadows==profile["gow2018_shadows"] && !low

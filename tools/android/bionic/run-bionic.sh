@@ -87,62 +87,24 @@ export GOW2018_FILTER_ALPHA=1 GOW2018_FILTER_ADD=1
 if [ "$(setting gow2018_filter_alpha)" = 0 ]; then export GOW2018_FILTER_ALPHA=0; fi
 if [ "$(setting gow2018_filter_add)" = 0 ]; then export GOW2018_FILTER_ADD=0; fi
 export GOW2018_BATCH_BUFFERS=1
-export GOW3_READBACK_LINEAR=1 GOW3_READBACKS=1 GOW2018_ASYNC_FAULT=0 GOW2018_BALANCED=0 GOW2018_LIGHT_MASK=0
-export GOW2018_HDR_PIPELINE=0
-case "$(setting gow2018_readback_mode)" in
-    0) export GOW3_READBACKS=0 ;;
-    5) export GOW3_READBACKS=0
-       mask=$(setting gow2018_light_mask)
-       case "$mask" in
-           [0-9]|1[0-5]) export GOW2018_LIGHT_MASK="$mask" ;;
-           *) export GOW2018_LIGHT_MASK=3 ;;
-       esac
-       if [ "$(setting gow2018_hdr_pipeline)" = async ]; then
-           export GOW2018_HDR_PIPELINE=1 GOW2018_LIGHT_MASK=1
-       fi ;;
-    2) export GOW3_READBACKS=2 ;;
-    3) export GOW2018_BALANCED=1 ;;
-esac
-if [ "$(setting gow2018_linear_images)" = 0 ]; then export GOW3_READBACK_LINEAR=0; fi
-if [ "$GOW3_READBACKS" != 0 ] && [ "$(setting gow2018_async_fault)" = 1 ]; then
-    export GOW2018_ASYNC_FAULT=1
+export GOW3_READBACK_LINEAR=0 GOW3_READBACKS=0 GOW2018_ASYNC_FAULT=0 GOW2018_BALANCED=0
+export GOW2018_LIGHT_MASK=1 GOW2018_HDR_PIPELINE=1 GOW2018_PREFETCH=0
+if [ "$(setting gow2018_readback_mode)" = 3 ]; then
+    export GOW3_READBACKS=1 GOW2018_BALANCED=1 GOW2018_LIGHT_MASK=0 GOW2018_HDR_PIPELINE=0
+    export GOW2018_PREFETCH=1 GOW2018_ASYNC_FAULT=1
 fi
-export GOW2018_INLINE_CONSTANTS=1
-if [ "$(setting gow2018_inline_constants)" = 0 ]; then export GOW2018_INLINE_CONSTANTS=0; fi
-export GOW2018_PREFETCH=1 GOW3_DRAW_PIPE=0
-if [ "$(setting gow2018_prefetch)" = 0 ]; then export GOW2018_PREFETCH=0; fi
-# Ignore the older combined switch. Each experiment requires an explicit opt-in.
-export GOW2018_CONST1K=0
-if [ "$(setting gow2018_test_const1k)" = 1 ]; then export GOW2018_CONST1K=1; fi
-export GOW2018_UPLOAD=0
-if [ "$(setting gow2018_test_upload)" = 1 ]; then export GOW2018_UPLOAD=1; fi
-export GOW2018_BATCH4=0
-if [ "$(setting gow2018_test_batch4)" = 1 ]; then export GOW2018_BATCH4=1; fi
-export GOW3_DRAW_PIPE=0
-if [ "$(setting gow2018_test_pipe)" = 1 ]; then export GOW3_DRAW_PIPE=1; fi
-export GOW2018_LABELS=0
-if [ "$(setting gow2018_test_labels)" = 1 ]; then export GOW2018_LABELS=1; fi
-export GOW2018_IB=0
-if [ "$(setting gow2018_test_ib)" = 1 ]; then export GOW2018_IB=1; fi
-export GOW2018_URGENT=0
-if [ "$(setting gow2018_test_urgent)" = 1 ]; then export GOW2018_URGENT=1; fi
-if [ "$GOW3_DRAW_PIPE" = 0 ]; then export GOW2018_LABELS=0 GOW2018_IB=0 GOW2018_URGENT=0; fi
-if [ "$GOW3_READBACKS" != 1 ]; then export GOW2018_PREFETCH=0; fi
-if [ "$GOW2018_PREFETCH" = 0 ]; then export GOW2018_BATCH4=0 GOW2018_URGENT=0; fi
-renderer=R26
-if [ "$GOW2018_CONST1K$GOW2018_UPLOAD$GOW2018_BATCH4$GOW3_DRAW_PIPE$GOW2018_ASYNC_FAULT$GOW2018_BALANCED" != 000000 ] || [ "$GOW2018_LIGHT_MASK" != 0 ]; then
-    [ -r "$runtime/parallel/libgow3gpu.so" ] || { echo 'Missing experimental renderer' >&2; exit 2; }
-    export LD_LIBRARY_PATH="$runtime/parallel:$LD_LIBRARY_PATH"
-    renderer=R26+tests
-fi
+export GOW2018_CONST1K=0 GOW2018_UPLOAD=0 GOW2018_BATCH4=0 GOW2018_LABELS=0 GOW2018_IB=0 GOW2018_URGENT=0
+export GOW2018_INLINE_CONSTANTS=1 GOW3_DRAW_PIPE=1
+if [ "$(setting gow2018_test_pipe)" = 0 ]; then export GOW3_DRAW_PIPE=0; fi
+[ -r "$runtime/parallel/libgow3gpu.so" ] || { echo 'Missing graphics runtime' >&2; exit 2; }
+export LD_LIBRARY_PATH="$runtime/parallel:$LD_LIBRARY_PATH"
 echo "GOW2018 readback: mode=$GOW3_READBACKS linearImages=$GOW3_READBACK_LINEAR asyncFault=$GOW2018_ASYNC_FAULT prefetch=$GOW2018_PREFETCH balanced=$GOW2018_BALANCED lightMask=$GOW2018_LIGHT_MASK hdrPipeline=$GOW2018_HDR_PIPELINE"
-echo "GOW2018 buffers policy: prefetch=$GOW2018_PREFETCH parallel=$GOW3_DRAW_PIPE extraKiB=192 inline=$GOW2018_INLINE_CONSTANTS renderer=$renderer"
-echo "GOW2018 tests: const1k=$GOW2018_CONST1K upload=$GOW2018_UPLOAD batch4=$GOW2018_BATCH4 pipe=$GOW3_DRAW_PIPE labels=$GOW2018_LABELS ib=$GOW2018_IB urgent=$GOW2018_URGENT"
+echo "GOW2018 buffers policy: prefetch=$GOW2018_PREFETCH parallel=$GOW3_DRAW_PIPE extraKiB=192 inline=1 renderer=R43"
 export GOW2018_FILTER_GEOMETRY=1 GOW3_DEFERRED_READBACK=1 GOW2018_WAIT_SITES=1
 if [ "$(setting gow2018_filter_geometry)" = 0 ]; then export GOW2018_FILTER_GEOMETRY=0; fi
-if [ "$(setting gow2018_defer)" = 0 ]; then export GOW3_DEFERRED_READBACK=0; fi
+
 echo "GOW2018 effects: filterAlpha=$GOW2018_FILTER_ALPHA filterAdd=$GOW2018_FILTER_ADD geometry=$GOW2018_FILTER_GEOMETRY deferred=$GOW3_DEFERRED_READBACK"
-if [ "$(setting gow2018_shader_tables)" = 0 ]; then export GOW2018_SHADER_TABLES=0; fi
+export GOW2018_SHADER_TABLES=0
 case "$turnip" in
  gen8|adreno7xx) use_tu=1 ;;
  custom) case "$custom" in *libvulkan_freedreno*.so|*turnip*.so) use_tu=1 ;; *) use_tu=0 ;; esac ;;
@@ -155,8 +117,12 @@ if [ "$use_tu" = 1 ] && [ "$(setting gow2018_depth_fix)" != 0 ]; then
  esac
 fi
 echo "GOW2018 profile: turnip=$use_tu shaderTables=$GOW2018_SHADER_TABLES readbacks=$GOW3_READBACKS TU_DEBUG=${TU_DEBUG:-unset} orderedSplit=0"
-export GOW3_DIRECT_MEMORY_ACCESS="$(setting gow2018_dma)"
-export GOW3_DIRECT_MEMORY_ACCESS="${GOW3_DIRECT_MEMORY_ACCESS:-1}"
+export GOW3_DIRECT_MEMORY_ACCESS=1 GOW2018_MATERIAL_VRS=0 GOW3_GPU_PROFILE=0
+if [ "${1:-game}" = game ]; then
+    if [ "$use_tu" = 1 ] && [ "$(setting gow2018_material_vrs)" != 0 ]; then export GOW2018_MATERIAL_VRS=1; fi
+    if [ "$(setting gow2018_gpu_timing)" != 0 ]; then export GOW3_GPU_PROFILE=1; fi
+fi
+echo "GOW2018 GPU tracking: timing=$GOW3_GPU_PROFILE materialVrs=$GOW2018_MATERIAL_VRS"
 export GOW3_COPY_GPU_BUFFERS=1
 export GOW2018_CAPTURE_DIR="${GOW2018_CAPTURE_DIR:-$files/diagnostics/logs/gpu-capture}"
 rm -f "$GOW2018_CAPTURE_DIR/request"

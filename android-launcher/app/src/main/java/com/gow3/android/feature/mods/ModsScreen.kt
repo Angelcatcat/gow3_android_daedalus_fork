@@ -54,9 +54,41 @@ internal fun ModsScreen() {
         }
         Text(tr("Os filtros podem ocultar partículas. Reinicie o jogo após alterar.",
             "Filters may hide particles. Restart the game after changes."), color=colors.textMuted)
-        Toggle(tr("Leitura antecipada de buffers", "Buffer prefetch"),
-            ini["gow2018_prefetch"] != "0") {
-            save(mapOf("gow2018_prefetch" to if(it) "1" else "0"))
+        val mode = ini["gow2018_readback_mode"]?.takeIf { it in listOf("0","1","2") } ?: "1"
+        Text(tr("Leitura da GPU · Readback Mode", "GPU readback mode"), color=colors.textPrimary)
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(5.dp)) {
+            for ((v,label) in listOf("0" to tr("0 · Off","0 · Off"), "1" to "1 · Relaxed", "2" to "2 · Precise")) {
+                Choice(label,mode==v,Modifier.weight(1f)) { save(mapOf("gow2018_readback_mode" to v)) }
+            }
+        }
+        Toggle(tr("Leitura de imagens lineares", "Readback Linear Images"), ini["gow2018_linear_images"] != "0") {
+            save(mapOf("gow2018_linear_images" to if(it) "1" else "0"))
+        }
+        if (mode != "0") {
+            Toggle("Async Fault", ini["gow2018_async_fault"] == "1") {
+                save(mapOf("gow2018_async_fault" to if(it) "1" else "0"))
+            }
+            Text(tr("A thread que acessou a memória aguarda os dados e libera a fila da GPU. Reinicie o jogo após alterar.",
+                "The requesting thread waits for data while the GPU queue continues. Restart after changing."), color=colors.textMuted)
+        } else {
+            Text(tr("Off pode causar erros gráficos. Async Fault fica inativo.",
+                "Off may cause visual errors. Async Fault is inactive."), color=colors.textMuted)
+        }
+        if (mode == "1") {
+            Toggle(tr("Leitura antecipada de buffers", "Buffer prefetch"), ini["gow2018_prefetch"] != "0") {
+                save(mapOf("gow2018_prefetch" to if(it) "1" else "0"))
+            }
+        } else {
+            Text(tr("Leitura antecipada, lotes maiores e leituras prioritárias ficam pausados fora do modo Relaxed.",
+                "Prefetch, larger batches and priority reads are paused outside Relaxed mode."),color=colors.textMuted)
+        }
+        Choice(tr("Restaurar leituras e testes da R26","Reset readbacks and tests to R26"),false,Modifier.fillMaxWidth()) {
+            save(mapOf("gow2018_readback_mode" to "1", "gow2018_linear_images" to "1",
+                "gow2018_async_fault" to "0", "gow2018_prefetch" to "1",
+                "gow2018_inline_constants" to "1", "gow2018_defer" to "1",
+                "gow2018_test_const1k" to "0", "gow2018_test_upload" to "0",
+                "gow2018_test_batch4" to "0", "gow2018_test_pipe" to "0",
+                "gow2018_test_labels" to "0", "gow2018_test_ib" to "0", "gow2018_test_urgent" to "0"))
         }
         Text(tr("Desempenho experimental", "Experimental performance"), color=colors.textPrimary)
         Text(tr("Desligue todos os testes para usar a GPU da R26. Altere uma opção por vez e reinicie o jogo.",

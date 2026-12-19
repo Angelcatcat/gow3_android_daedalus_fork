@@ -58,12 +58,34 @@ internal fun ModsScreen() {
             ini["gow2018_prefetch"] != "0") {
             save(mapOf("gow2018_prefetch" to if(it) "1" else "0"))
         }
-        Toggle(tr("Otimizações paralelas R28 + R29", "R28 + R29 parallel optimizations"),
-            ini["gow2018_experimental_parallel"] == "1") {
-            save(mapOf("gow2018_experimental_parallel" to if(it) "1" else "0"))
+        Text(tr("Desempenho experimental", "Experimental performance"), color=colors.textPrimary)
+        Text(tr("Desligue todos os testes para usar a GPU da R26. Altere uma opção por vez e reinicie o jogo.",
+            "Turn all tests off for the R26 GPU. Change one option at a time and restart the game."), color=colors.textMuted)
+        Toggle(tr("Constantes de 257 B a 1 KiB", "Constants from 257 B to 1 KiB"), ini["gow2018_test_const1k"] == "1") {
+            save(mapOf("gow2018_test_const1k" to if(it) "1" else "0"))
         }
-        Text(tr("Desligado usa a GPU da R26. Ative para testar desenhos e cópias em paralelo com leituras prioritárias. Reinicie o jogo após alterar.",
-            "Off uses the R26 renderer. Enable to test parallel draws and uploads with priority readbacks. Restart the game after changing."), color=colors.textMuted)
+        Toggle(tr("Cópias em segundo plano a partir de 128 KiB", "Background uploads from 128 KiB"), ini["gow2018_test_upload"] == "1") {
+            save(mapOf("gow2018_test_upload" to if(it) "1" else "0"))
+        }
+        Text(tr("Os lotes maiores e as leituras prioritárias exigem leitura antecipada.", "Larger batches and priority reads require buffer prefetch."), color=colors.textMuted)
+        Toggle(tr("Até 4 leituras por lote", "Up to 4 prefetches per batch"), ini["gow2018_test_batch4"] == "1") {
+            save(mapOf("gow2018_test_batch4" to if(it) "1" else "0"))
+        }
+        Toggle(tr("Preparação paralela de desenhos", "Parallel draw preparation"), ini["gow2018_test_pipe"] == "1") {
+            save(mapOf("gow2018_test_pipe" to if(it) "1" else "0"))
+        }
+        if (ini["gow2018_test_pipe"] == "1") {
+            Text(tr("Testes da fila paralela", "Parallel queue tests"), color=colors.textMuted)
+            Toggle(tr("ReleaseMem em fila com confirmação", "Ordered ReleaseMem with confirmation"), ini["gow2018_test_labels"] == "1") {
+                save(mapOf("gow2018_test_labels" to if(it) "1" else "0"))
+            }
+            Toggle(tr("IndirectBuffer sem espera quando seguro", "Skip safe IndirectBuffer waits"), ini["gow2018_test_ib"] == "1") {
+                save(mapOf("gow2018_test_ib" to if(it) "1" else "0"))
+            }
+            Toggle(tr("Leituras prioritárias na fila paralela", "Priority readbacks on the parallel queue"), ini["gow2018_test_urgent"] == "1") {
+                save(mapOf("gow2018_test_urgent" to if(it) "1" else "0"))
+            }
+        }
         Toggle(tr("Cópia direta de constantes pequenas", "Direct copy of small constants"), ini["gow2018_inline_constants"] != "0") {
             save(mapOf("gow2018_inline_constants" to if(it) "1" else "0"))
         }

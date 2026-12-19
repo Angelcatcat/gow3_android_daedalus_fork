@@ -50,14 +50,31 @@ export GOW2018_INLINE_CONSTANTS=1
 if [ "$(setting gow2018_inline_constants)" = 0 ]; then export GOW2018_INLINE_CONSTANTS=0; fi
 export GOW2018_PREFETCH=1 GOW3_DRAW_PIPE=0
 if [ "$(setting gow2018_prefetch)" = 0 ]; then export GOW2018_PREFETCH=0; fi
+# Ignore the older combined switch. Each experiment requires an explicit opt-in.
+export GOW2018_CONST1K=0
+if [ "$(setting gow2018_test_const1k)" = 1 ]; then export GOW2018_CONST1K=1; fi
+export GOW2018_UPLOAD=0
+if [ "$(setting gow2018_test_upload)" = 1 ]; then export GOW2018_UPLOAD=1; fi
+export GOW2018_BATCH4=0
+if [ "$(setting gow2018_test_batch4)" = 1 ]; then export GOW2018_BATCH4=1; fi
+export GOW3_DRAW_PIPE=0
+if [ "$(setting gow2018_test_pipe)" = 1 ]; then export GOW3_DRAW_PIPE=1; fi
+export GOW2018_LABELS=0
+if [ "$(setting gow2018_test_labels)" = 1 ]; then export GOW2018_LABELS=1; fi
+export GOW2018_IB=0
+if [ "$(setting gow2018_test_ib)" = 1 ]; then export GOW2018_IB=1; fi
+export GOW2018_URGENT=0
+if [ "$(setting gow2018_test_urgent)" = 1 ]; then export GOW2018_URGENT=1; fi
+if [ "$GOW3_DRAW_PIPE" = 0 ]; then export GOW2018_LABELS=0 GOW2018_IB=0 GOW2018_URGENT=0; fi
+if [ "$GOW2018_PREFETCH" = 0 ]; then export GOW2018_BATCH4=0 GOW2018_URGENT=0; fi
 renderer=R26
-if [ "$(setting gow2018_experimental_parallel)" = 1 ]; then
-    [ -r "$runtime/parallel/libgow3gpu.so" ] || { echo 'Missing parallel renderer' >&2; exit 2; }
+if [ "$GOW2018_CONST1K$GOW2018_UPLOAD$GOW2018_BATCH4$GOW3_DRAW_PIPE" != 0000 ]; then
+    [ -r "$runtime/parallel/libgow3gpu.so" ] || { echo 'Missing experimental renderer' >&2; exit 2; }
     export LD_LIBRARY_PATH="$runtime/parallel:$LD_LIBRARY_PATH"
-    export GOW3_DRAW_PIPE=1
-    renderer=R26+R28+R29
+    renderer=R26+tests
 fi
 echo "GOW2018 buffers policy: prefetch=$GOW2018_PREFETCH parallel=$GOW3_DRAW_PIPE extraKiB=192 inline=$GOW2018_INLINE_CONSTANTS renderer=$renderer"
+echo "GOW2018 tests: const1k=$GOW2018_CONST1K upload=$GOW2018_UPLOAD batch4=$GOW2018_BATCH4 pipe=$GOW3_DRAW_PIPE labels=$GOW2018_LABELS ib=$GOW2018_IB urgent=$GOW2018_URGENT"
 export GOW2018_FILTER_GEOMETRY=1 GOW3_DEFERRED_READBACK=1 GOW2018_WAIT_SITES=1
 if [ "$(setting gow2018_filter_geometry)" = 0 ]; then export GOW2018_FILTER_GEOMETRY=0; fi
 if [ "$(setting gow2018_defer)" = 0 ]; then export GOW3_DEFERRED_READBACK=0; fi

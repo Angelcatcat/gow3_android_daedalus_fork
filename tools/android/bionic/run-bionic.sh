@@ -99,7 +99,7 @@ if [ "$(setting gow2018_test_pipe)" = 0 ]; then export GOW3_DRAW_PIPE=0; fi
 [ -r "$runtime/parallel/libgow3gpu.so" ] || { echo 'Missing graphics runtime' >&2; exit 2; }
 export LD_LIBRARY_PATH="$runtime/parallel:$LD_LIBRARY_PATH"
 echo "GOW2018 readback: mode=$GOW3_READBACKS linearImages=$GOW3_READBACK_LINEAR asyncFault=$GOW2018_ASYNC_FAULT prefetch=$GOW2018_PREFETCH balanced=$GOW2018_BALANCED lightMask=$GOW2018_LIGHT_MASK hdrPipeline=$GOW2018_HDR_PIPELINE"
-echo "GOW2018 buffers policy: prefetch=$GOW2018_PREFETCH parallel=$GOW3_DRAW_PIPE extraKiB=192 inline=1 renderer=R43"
+echo "GOW2018 buffers policy: prefetch=$GOW2018_PREFETCH parallel=$GOW3_DRAW_PIPE extraKiB=192 inline=1 renderer=R44"
 export GOW2018_FILTER_GEOMETRY=1 GOW3_DEFERRED_READBACK=1 GOW2018_WAIT_SITES=1
 if [ "$(setting gow2018_filter_geometry)" = 0 ]; then export GOW2018_FILTER_GEOMETRY=0; fi
 
@@ -117,12 +117,13 @@ if [ "$use_tu" = 1 ] && [ "$(setting gow2018_depth_fix)" != 0 ]; then
  esac
 fi
 echo "GOW2018 profile: turnip=$use_tu shaderTables=$GOW2018_SHADER_TABLES readbacks=$GOW3_READBACKS TU_DEBUG=${TU_DEBUG:-unset} orderedSplit=0"
-export GOW3_DIRECT_MEMORY_ACCESS=1 GOW2018_MATERIAL_VRS=0 GOW3_GPU_PROFILE=0
+# Preserve the validated R42 path even when a stale DMA preference exists.
+export GOW3_DIRECT_MEMORY_ACCESS=0 GOW2018_MATERIAL_VRS=0 GOW3_GPU_PROFILE=0
 if [ "${1:-game}" = game ]; then
     if [ "$use_tu" = 1 ] && [ "$(setting gow2018_material_vrs)" != 0 ]; then export GOW2018_MATERIAL_VRS=1; fi
     if [ "$(setting gow2018_gpu_timing)" != 0 ]; then export GOW3_GPU_PROFILE=1; fi
 fi
-echo "GOW2018 GPU tracking: timing=$GOW3_GPU_PROFILE materialVrs=$GOW2018_MATERIAL_VRS"
+echo "GOW2018 GPU tracking: timing=$GOW3_GPU_PROFILE materialVrs=$GOW2018_MATERIAL_VRS dma=$GOW3_DIRECT_MEMORY_ACCESS"
 export GOW3_COPY_GPU_BUFFERS=1
 export GOW2018_CAPTURE_DIR="${GOW2018_CAPTURE_DIR:-$files/diagnostics/logs/gpu-capture}"
 rm -f "$GOW2018_CAPTURE_DIR/request"

@@ -68,8 +68,8 @@ internal fun ModsScreen() {
             save(mapOf("gow2018_readback_mode" to "5"))
         }
         if (mode == "5") {
-            Text(tr("Base 0. Só lê páginas de buffers pequenos ligados aos passes selecionados. A iluminação ainda precisa ser validada. Reinicie o jogo após alterar.",
-                "Mode 0 with page reads for small buffers bound to selected passes. Lighting is unverified. Restart after changes."), color=colors.textMuted)
+            Text(tr("Base 0. Só lê páginas de buffers de qualquer tamanho ligados aos passes selecionados. A iluminação ainda precisa ser validada. Reinicie o jogo após alterar.",
+                "Mode 0 with page reads for buffers of any size bound to selected passes. Lighting is unverified. Restart after changes."), color=colors.textMuted)
             val mask = ini["gow2018_light_mask"]?.toIntOrNull()?.takeIf { it in 0..15 } ?: 3
             for ((bit, label) in listOf(1 to "HDR A · feaeedc6", 2 to "HDR B · a94de91b",
                 4 to tr("Composição HDR","HDR composition"), 8 to tr("Luz da cena","Scene lighting"))) {
@@ -80,8 +80,8 @@ internal fun ModsScreen() {
             }
         }
         if (mode == "3") {
-            Text(tr("Usa Relaxed e reaproveita dados recentes em algumas escritas. Se houver sombras escuras ou artefatos, volte ao modo 1.",
-                "Uses Relaxed and reuses recent data for selected writes. Return to mode 1 if shadows darken or artifacts appear."), color=colors.textMuted)
+            Text(tr("A captura manual da GPU registra páginas copiadas e buffers dos shaders. Exporte os logs após capturar.",
+                "Manual GPU capture records copied pages and shader buffers. Export logs after capture."), color=colors.textMuted)
         }
         Toggle(tr("Leitura de imagens lineares", "Readback Linear Images"), ini["gow2018_linear_images"] != "0") {
             save(mapOf("gow2018_linear_images" to if(it) "1" else "0"))

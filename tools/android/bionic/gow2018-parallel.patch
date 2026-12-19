@@ -207,7 +207,7 @@ index 3cec068..9f5ee52 100644
              // so do graphics fences deferred to it (the pipe was drained before this packet).
              if (rasterizer) {
 diff --git a/gpu/shadps4/video_core/buffer_cache/buffer_cache.cpp b/gpu/shadps4/video_core/buffer_cache/buffer_cache.cpp
-index 8b3c8aa..1b7aef3 100644
+index 8b3c8aa..ccd58c3 100644
 --- a/gpu/shadps4/video_core/buffer_cache/buffer_cache.cpp
 +++ b/gpu/shadps4/video_core/buffer_cache/buffer_cache.cpp
 @@ -21,6 +21,7 @@
@@ -420,7 +420,7 @@ index 8b3c8aa..1b7aef3 100644
              // Also catch fills and image transfers outside ObtainBuffer.
              runtime.SetArenaWriteHook([](void* ctx, VAddr addr, u64 size) {
                  static_cast<Early*>(ctx)->Changed(addr, size, 0, false);
-@@ -253,7 +344,47 @@ BufferCache::~BufferCache() {
+@@ -253,7 +344,46 @@ BufferCache::~BufferCache() {
      if (early) runtime.SetArenaWriteHook(nullptr, nullptr);
  }
 
@@ -445,7 +445,6 @@ index 8b3c8aa..1b7aef3 100644
 +    GowGraphicsLog::lightBindings[index].fetch_add(1, std::memory_order_relaxed);
 +    if (size > TRACKER_BYTES_PER_PAGE) {
 +        GowGraphicsLog::lightLarge[index].fetch_add(1, std::memory_order_relaxed);
-+        return;
 +    }
 +    bool tagged = false;
 +    gpu_modified_ranges.ForEachInRange(addr, size, [&](VAddr lo, VAddr hi) {
@@ -468,7 +467,7 @@ index 8b3c8aa..1b7aef3 100644
      if (early && !fault) early->epoch.fetch_add(1, std::memory_order_release);
      static const u64 window = [] {
          const char* env = std::getenv("GOW3_FAULT_WINDOW");
-@@ -268,8 +399,16 @@ void BufferCache::InvalidateMemory(VAddr device_addr, u64 size, bool assume_lock
+@@ -268,8 +398,16 @@ void BufferCache::InvalidateMemory(VAddr device_addr, u64 size, bool assume_lock
      bool flushed = false;
      memory_tracker->InvalidateRegion(device_addr, size, [&,this] {
          flushed = true;
@@ -487,7 +486,7 @@ index 8b3c8aa..1b7aef3 100644
      if (extend && (!fuse || flushed)) {
          memory_tracker->ExtendWriteFault(Common::AlignDown(device_addr, window), window);
      } else if (fuse) {
-@@ -296,14 +435,26 @@ void BufferCache::RunGuestCopy(const Gow3Copy::Item& item) {
+@@ -296,14 +434,26 @@ void BufferCache::RunGuestCopy(const Gow3Copy::Item& item) {
  void BufferCache::SmallGuestCopy(const Gow3Copy::Item& item) {
      // Tiny read-only stream constants have their own reserved slice. Copy
      // immediately to avoid queuing a recorder callback and waiting at a fence.
@@ -516,7 +515,7 @@ index 8b3c8aa..1b7aef3 100644
      if (scheduler.IsRecordingDeferred() && !Gow3Toggle::Disabled(Gow3Toggle::PoolSmallCopies)) {
          scheduler.RecordHostCopy([item] { item.run(item); });
          return;
-@@ -311,8 +462,13 @@ void BufferCache::SmallGuestCopy(const Gow3Copy::Item& item) {
+@@ -311,8 +461,13 @@ void BufferCache::SmallGuestCopy(const Gow3Copy::Item& item) {
      Gow3Copy::QueueCopy(item);
  }
 
@@ -532,12 +531,13 @@ index 8b3c8aa..1b7aef3 100644
          // Another queued fault may already have downloaded this page.
          // Recheck on the serialized GPU command path before touching the arena.
          if (is_write && !memory_tracker->IsRegionGpuModified(device_addr, size)) {
-@@ -324,6 +480,17 @@ void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool as
+@@ -324,6 +479,18 @@ void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool as
          const u32 last_block = (device_addr + size - 1) >> block_shift;
          const auto* arena = GetArena(first_block, last_block);
 
 +        if (lighting_mask && fault && is_write) {
-+            const auto [base, length] = memory_tracker->LightSpan(device_addr);
++            const auto [base, length] = memory_tracker->LightSpan(
++                device_addr, arena->cpu_addr, arena->cpu_addr + arena->size_bytes);
 +            if (length) {
 +                GowGraphicsLog::lightPages.fetch_add(length / TRACKER_BYTES_PER_PAGE,
 +                                                     std::memory_order_relaxed);
@@ -550,7 +550,7 @@ index 8b3c8aa..1b7aef3 100644
          // GPU-modified ranges come as many small scattered islands,
          // so the download is widened to a window around the request
          constexpr u64 WindowSize = 512_KB;
-@@ -341,8 +508,62 @@ void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool as
+@@ -341,8 +508,63 @@ void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool as
          }();
          const bool eligible = early && window_end-window_start == WindowSize &&
                                device_addr + size <= window_end;
@@ -583,6 +583,7 @@ index 8b3c8aa..1b7aef3 100644
 +                    gpu_modified_ranges.Subtract(page, Early::Page);
 +                    memory_tracker->MarkRegionAsCpuModified(device_addr, size);
 +                    memory_tracker->UnmarkRegionAsGpuModified(page, Early::Page);
++                    GowGraphicsLog::TraceRange("reuse", page, Early::Page);
 +                    GowGraphicsLog::balancedReuse.fetch_add(1, std::memory_order_relaxed);
 +                    return;
 +                }
@@ -615,7 +616,7 @@ index 8b3c8aa..1b7aef3 100644
          if (!predicted && batch && size<=WindowSize && memory_tracker->IsRegionGpuModified(device_addr,size)) {
              // Take the widest affordable cluster. Fall back to a smaller
              // one if the larger cluster contains an unrelated dense buffer.
-@@ -375,7 +596,16 @@ void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool as
+@@ -375,7 +597,16 @@ void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool as
      if (assume_locks) {
          flush_request();
      } else {
@@ -633,7 +634,7 @@ index 8b3c8aa..1b7aef3 100644
      }
  }
 
-@@ -383,6 +613,7 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
+@@ -383,6 +614,7 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
      boost::container::small_vector<vk::BufferCopy, 1> copies;
      u64 total_size_bytes = 0;
      const VAddr arena_base = arena->cpu_addr;
@@ -641,7 +642,7 @@ index 8b3c8aa..1b7aef3 100644
      memory_tracker->ForEachDownloadRange<false>(device_addr, size, [&](u64 address, u64 size) {
          const auto add_download = [&](VAddr start, VAddr end) {
              const u64 new_offset = start - arena_base;
-@@ -413,7 +644,9 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
+@@ -413,7 +645,9 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
                  [](const auto& a, const auto& b) {
                      return a.srcOffset == b.srcOffset && a.size == b.size;
                  })) {
@@ -652,8 +653,15 @@ index 8b3c8aa..1b7aef3 100644
                  GowGraphicsLog::earlyWaits.fetch_add(1, std::memory_order_relaxed);
                  scheduler.Wait(t->tick);
              }
-@@ -431,6 +664,15 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
+@@ -426,11 +660,22 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
+                     auto* dst = std::bit_cast<u8*>(arena_base + copy.srcOffset);
+                     if (!memory->TryWriteBacking(dst, early->storage.mapped_data.data()+copy.dstOffset,
+                                                  copy.size)) {
++                        GowGraphicsLog::TraceRange("failed", arena_base + copy.srcOffset, copy.size);
+                         landed = false;
+                         break;
                      }
++                    GowGraphicsLog::TraceRange("hit", arena_base + copy.srcOffset, copy.size);
                  }
                  if (landed) {
 +                    if (early->recent) {
@@ -668,14 +676,16 @@ index 8b3c8aa..1b7aef3 100644
                      ++early->used;
                      GowGraphicsLog::earlyHits.fetch_add(1, std::memory_order_relaxed);
                      memory_tracker->UnmarkRegionAsGpuModified(device_addr, size);
-@@ -453,8 +695,9 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
+@@ -453,8 +698,11 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
      download.buffer->Invalidate(download.offset, download.size);
      for (const auto& copy : copies) {
          auto* dst_addr = std::bit_cast<u8*>(arena_base + copy.srcOffset);
 -        memory->TryWriteBacking(dst_addr, download.mapped + (copy.dstOffset - download.offset),
 -                                copy.size);
-+        if (memory->TryWriteBacking(dst_addr, download.mapped + (copy.dstOffset - download.offset),
-+                                    copy.size) && early && early->recent)
++        const bool copied = memory->TryWriteBacking(dst_addr,
++            download.mapped + (copy.dstOffset - download.offset), copy.size);
++        GowGraphicsLog::TraceRange(copied ? "direct" : "failed", arena_base + copy.srcOffset, copy.size);
++        if (copied && early && early->recent)
 +            early->Remember(arena_base + copy.srcOffset, copy.size, mapping);
      }
      memory_tracker->UnmarkRegionAsGpuModified(device_addr, size);
@@ -729,10 +739,10 @@ index 28238dc..209eded 100644
      std::unique_ptr<Early> early;
 
 diff --git a/gpu/shadps4/video_core/buffer_cache/memory_tracker.h b/gpu/shadps4/video_core/buffer_cache/memory_tracker.h
-index 2b5bbf7..cc7e3db 100644
+index 2b5bbf7..54382da 100644
 --- a/gpu/shadps4/video_core/buffer_cache/memory_tracker.h
 +++ b/gpu/shadps4/video_core/buffer_cache/memory_tracker.h
-@@ -73,17 +73,62 @@ public:
+@@ -73,17 +73,73 @@ public:
                              });
      }
 
@@ -740,24 +750,32 @@ index 2b5bbf7..cc7e3db 100644
 +        bool found = false;
 +        IteratePages<false>(addr, size, [&](RegionManager* manager, u64 offset, size_t n) {
 +            std::scoped_lock lk{manager->lock};
-+            for (u64 i = offset / TRACKER_BYTES_PER_PAGE;
-+                 i <= (offset + n - 1) / TRACKER_BYTES_PER_PAGE; ++i) {
-+                if (manager->light_live.Get(i) &&
-+                    manager->template IsRegionModified<Type::GPU>(i * TRACKER_BYTES_PER_PAGE,
-+                                                                  TRACKER_BYTES_PER_PAGE) &&
-+                    !manager->template IsRegionModified<Type::CPU>(i * TRACKER_BYTES_PER_PAGE,
-+                                                                   TRACKER_BYTES_PER_PAGE)) {
-+                    manager->light.SetRange(i, i + 1);
++            const auto first = offset / TRACKER_BYTES_PER_PAGE;
++            const auto last = (offset + n - 1) / TRACKER_BYTES_PER_PAGE + 1;
++            const auto& gpu = manager->template GetRegionBits<Type::GPU>();
++            const auto& cpu = manager->template GetRegionBits<Type::CPU>();
++            if (last == first + 1) {
++                if (manager->light_live.Get(first) && gpu.Get(first) && !cpu.Get(first)) {
++                    manager->light.SetRange(first, last);
 +                    found = true;
 +                }
++                return;
++            }
++            // Clip to the modified intersection. A large binding is never a copy request.
++            auto mask = decltype(manager->light)(manager->light_live, first, last);
++            mask &= gpu;
++            mask &= ~cpu;
++            if (mask.Any()) {
++                manager->light |= mask;
++                found = true;
 +            }
 +        });
 +        return found;
 +    }
 +
-+    // Restrict a transfer to adjacent marked pages in a single 16 KiB block.
-+    // This fits the smallest arena block and never crosses a region boundary.
-+    std::pair<VAddr, u64> LightSpan(VAddr addr) {
++    // Batch contiguous marked pages in one 256 KiB window, clipped to the arena.
++    // Stop at the first unmarked page. A window divides a tracker region.
++    std::pair<VAddr, u64> LightSpan(VAddr addr, VAddr begin, VAddr end) {
 +        std::pair<VAddr, u64> result{addr, 0};
 +        IteratePages<false>(addr, 1, [&](RegionManager* manager, u64 offset, size_t) {
 +            std::scoped_lock lk{manager->lock};
@@ -771,8 +789,11 @@ index 2b5bbf7..cc7e3db 100644
 +            };
 +            if (!marked(page)) return;
 +            u64 first = page, last = page + 1;
-+            while (first % 4 && marked(first - 1)) --first;
-+            while (last % 4 && marked(last)) ++last;
++            const auto base = manager->GetCpuAddr();
++            while (first % 64 && base + (first - 1) * TRACKER_BYTES_PER_PAGE >= begin &&
++                   marked(first - 1)) --first;
++            while (last % 64 && base + (last + 1) * TRACKER_BYTES_PER_PAGE <= end &&
++                   marked(last)) ++last;
 +            result = {manager->GetCpuAddr() + first * TRACKER_BYTES_PER_PAGE,
 +                      (last - first) * TRACKER_BYTES_PER_PAGE};
 +        });
@@ -839,10 +860,46 @@ index ccd277c..0877990 100644
 
  private:
 diff --git a/gpu/shadps4/video_core/gow_graphics_log.h b/gpu/shadps4/video_core/gow_graphics_log.h
-index 8b0df7f..e8385be 100644
+index 8b0df7f..17bbb7a 100644
 --- a/gpu/shadps4/video_core/gow_graphics_log.h
 +++ b/gpu/shadps4/video_core/gow_graphics_log.h
-@@ -14,8 +14,8 @@ inline std::atomic<unsigned> totals[Count]{}, examples[Count]{}, packets{}, wind
+@@ -3,8 +3,35 @@
+ #include <atomic>
+ #include <cstdint>
+ #include <cstdio>
++#include <mutex>
+
+ namespace GowGraphicsLog {
++// Only manual captures. Synchronize with the probe before it closes passes.txt.
++inline std::atomic<bool> rbActive{};
++inline std::mutex rbLock;
++inline std::FILE* rbFile{};
++inline unsigned rbRows{};
++inline void TraceStart(std::FILE* out) {
++    std::lock_guard guard(rbLock);
++    rbFile = out;
++    rbRows = 0;
++    rbActive.store(true, std::memory_order_release);
++}
++inline void TraceStop() {
++    std::lock_guard guard(rbLock);
++    rbActive.store(false, std::memory_order_release);
++    if (rbFile) std::fprintf(rbFile, "rbEnd rows=%u limit=%d\n", rbRows, int(rbRows>=200000));
++    rbFile = nullptr;
++}
++inline void TraceRange(const char* kind, std::uint64_t addr, std::uint64_t bytes,
++                       std::uint64_t shader=0, unsigned slot=0, unsigned event=0) {
++    if (!rbActive.load(std::memory_order_acquire) || !bytes) return;
++    std::lock_guard guard(rbLock);
++    if (!rbFile || rbRows >= 200000) return;
++    std::fprintf(rbFile, "rb %u %s %llx %llu %llx %u %u\n", ++rbRows, kind,
++                 (unsigned long long)addr, (unsigned long long)bytes,
++                 (unsigned long long)shader, slot, event);
++}
+ enum Kind : unsigned { EmptyBuffer, ShortBuffer, EmptyTexture, InvalidTexture, MissingPage, Table, Count };
+ inline constexpr const char* names[] = {"empty-buffer", "short-buffer", "empty-texture",
+                                         "invalid-texture", "dma-miss", "image-table"};
+@@ -14,8 +41,8 @@ inline std::atomic<unsigned> totals[Count]{}, examples[Count]{}, packets{}, wind
  inline std::atomic<std::uint64_t> recorded[Count][256]{};
  inline std::atomic<unsigned> srtRuns{}, srtFault{}, srtNull{}, dmaScans{}, dmaOverflow{};
  inline std::atomic<unsigned> batches{}, partialMaps{}, inlineCopies{}, staleWrites{}, downloads{}, readRequests{}, writeRequests{};
@@ -853,7 +910,7 @@ index 8b0df7f..e8385be 100644
  inline std::atomic<unsigned> skipAlpha{}, skipAdd{}, skipGeometry{}, fastSkips{}, geometryCandidates{};
  inline std::atomic<unsigned> emptyTables{}, missingSharp{};
  inline std::atomic<std::uint64_t> tableKeys[512]{};
-@@ -70,15 +70,53 @@ inline unsigned Missing(const Fetch& fetch, unsigned count) {
+@@ -70,15 +97,53 @@ inline unsigned Missing(const Fetch& fetch, unsigned count) {
          if (fetch.offsets[i] == 0xffffu) result |= 1u << i;
      return result;
  }
@@ -910,10 +967,26 @@ index 8b0df7f..e8385be 100644
      for (unsigned i = 0; i < Count; ++i) values[i] = totals[i].exchange(0, memory_order_relaxed);
      fprintf(stderr, "GOW2018 window: id=%u emptyBuf=%u shortened=%u emptyTex=%u invalidTex=%u dmaPages=%u tableBinds=%u emptyTables=%u missingSharp=%u queueReg=%u srtRuns=%u srtFault=%u srtNull=%u dmaScans=%u dmaOverflow=%u skipAlpha=%u skipAdd=%u skipGeometry=%u fastSkips=%u geometryCandidates=%u\n",
 diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp
-index ffc0579..4d14601 100644
+index ffc0579..9a96d2f 100644
 --- a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp
 +++ b/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp
-@@ -719,6 +719,14 @@ void Rasterizer::NotePendingGpuWrite(VAddr address, u64 size) {
+@@ -52,6 +52,7 @@ struct Probe17 {
+         if (trace && (flip >= start+2 || event >= 16000)) {
+             std::fprintf(trace,"end events=%u grids=%u flips=%llu\n",event,count,
+                          (unsigned long long)(flip-start));
++            GowGraphicsLog::TraceStop();
+             std::fclose(trace);
+             trace=nullptr;
+             done=true;
+@@ -72,6 +73,7 @@ struct Probe17 {
+         trace=std::fopen((dir+"/passes.txt").c_str(),"w");
+         if (!trace) return;
+         start=flip;
++        GowGraphicsLog::TraceStart(trace);
+         std::fprintf(stderr,"GOW2018 capture: started at flip %llu\n",(unsigned long long)start);
+         std::fprintf(trace,"96x54 grid, native little-endian Vulkan texels, mip=0 layer=0. Event order is GPU command order.\n");
+     }
+@@ -719,6 +721,14 @@ void Rasterizer::NotePendingGpuWrite(VAddr address, u64 size) {
      pending_max = std::max(pending_max, end);
  }
 
@@ -928,7 +1001,7 @@ index ffc0579..4d14601 100644
  bool Rasterizer::PendingWriteOverlaps(VAddr address, u64 size) {
      if (pending_writes.empty() || address >= pending_max || address + size <= pending_min) {
          return false;
-@@ -1793,6 +1801,7 @@ void Rasterizer::OnSubmit() {
+@@ -1793,6 +1803,7 @@ void Rasterizer::OnSubmit() {
      texture_cache.ProcessDownloadImages();
      texture_cache.RunGarbageCollector();
      buffer_cache.RecordEarlyReadbacks();
@@ -936,8 +1009,13 @@ index ffc0579..4d14601 100644
      runtime.TickFrame();
  }
 
-@@ -2554,6 +2563,15 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
+@@ -2552,8 +2563,20 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
+                     LOG_DEBUG(Render, "Clamped size from {} to {} for stage {:#x}",
+                               requested, size, stage.pgm_hash);
                  }
++                if (probe17.trace && size)
++                    GowGraphicsLog::TraceRange(desc.is_written ? "rw" : "bind",
++                        vsharp.base_address, size, stage.pgm_hash, buffer_index, probe17.event);
                  const auto [buffer, offset] = buffer_cache.ObtainBuffer(
                      vsharp.base_address, size, desc.is_written, desc.is_formatted);
 +                if (probe17.trace && size && buffer_cache.LightingGroup(stage.pgm_hash)) {

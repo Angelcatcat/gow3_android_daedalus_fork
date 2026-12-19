@@ -73,14 +73,21 @@ internal fun ModsScreen() {
             save(mapOf("gow2018_readback_mode" to "5"))
         }
         if (mode == "5") {
-            Text(tr("Base 0. Só lê páginas de buffers de qualquer tamanho ligados aos passes selecionados. A iluminação ainda precisa ser validada. Reinicie o jogo após alterar.",
-                "Mode 0 with page reads for buffers of any size bound to selected passes. Lighting is unverified. Restart after changes."), color=colors.textMuted)
-            val mask = ini["gow2018_light_mask"]?.toIntOrNull()?.takeIf { it in 0..15 } ?: 3
-            for ((bit, label) in listOf(1 to tr("HDR A · saída de 16 bytes","HDR A · 16-byte output"), 2 to tr("HDR B · buffers do modo 3","HDR B · mode 3 buffers"),
-                4 to tr("Composição HDR","HDR composition"), 8 to tr("Luz da cena","Scene lighting"))) {
-                Toggle(label, (mask and bit) != 0) { on ->
-                    val updated = if (on) mask or bit else mask and bit.inv()
-                    save(mapOf("gow2018_light_mask" to updated.toString()))
+            val hdrPipeline = ini["gow2018_hdr_pipeline"] != "0"
+            Toggle(tr("HDR A assíncrono", "Asynchronous HDR A"), hdrPipeline) {
+                save(mapOf("gow2018_hdr_pipeline" to if (it) "1" else "0"))
+            }
+            if (hdrPipeline) {
+                Text(tr("Usa só HDR A, com até um quadro de atraso. Desative para recuperar os grupos manuais. Reinicie o jogo ao alterar.",
+                    "Uses HDR A alone with up to one frame of delay. Turn off to restore manual groups. Restart the game after changes."), color=colors.textMuted)
+            } else {
+                val mask = ini["gow2018_light_mask"]?.toIntOrNull()?.takeIf { it in 0..15 } ?: 3
+                for ((bit, label) in listOf(1 to tr("HDR A · saída de 16 bytes","HDR A · 16-byte output"), 2 to tr("HDR B · buffers do modo 3","HDR B · mode 3 buffers"),
+                    4 to tr("Composição HDR","HDR composition"), 8 to tr("Luz da cena","Scene lighting"))) {
+                    Toggle(label, (mask and bit) != 0) { on ->
+                        val updated = if (on) mask or bit else mask and bit.inv()
+                        save(mapOf("gow2018_light_mask" to updated.toString()))
+                    }
                 }
             }
         }
@@ -110,7 +117,7 @@ internal fun ModsScreen() {
                 "Prefetch, larger batches and priority reads are paused outside Relaxed and Balanced modes."),color=colors.textMuted)
         }
         Choice(tr("Restaurar leituras e testes da R26","Reset readbacks and tests to R26"),false,Modifier.fillMaxWidth()) {
-            save(mapOf("gow2018_readback_mode" to "1", "gow2018_light_mask" to "3", "gow2018_linear_images" to "1",
+            save(mapOf("gow2018_readback_mode" to "1", "gow2018_light_mask" to "3", "gow2018_hdr_pipeline" to "1", "gow2018_linear_images" to "1",
                 "gow2018_async_fault" to "0", "gow2018_prefetch" to "1",
                 "gow2018_inline_constants" to "1", "gow2018_defer" to "1",
                 "gow2018_test_const1k" to "0", "gow2018_test_upload" to "0",

@@ -35,6 +35,48 @@ elif [ "$turnip" = custom ]; then
  export LD_LIBRARY_PATH="$LD_LIBRARY_PATH:${custom%/*}"
 else unset GOW3_VULKAN_DRIVER; fi
 echo "Bionic Vulkan selection: $turnip${GOW3_VULKAN_DRIVER:+ ($GOW3_VULKAN_DRIVER)}"
+# Keep cache recovery separate from game data, saves and readback selection.
+# Only run before the game, never on the launcher's Vulkan capability probe.
+if [ "${1:-game}" = game ] && [ "$turnip" = custom ]; then
+    driver_dir=${custom%/*}
+    driver_key=${driver_dir##*/}
+    case "$driver_key" in
+        ''|*[!0-9a-fA-F]*) driver_key= ;;
+    esac
+    if [ "${#driver_key}" = 64 ]; then
+        previous="$files/diagnostics/logs/previous-game.log"
+        gpu_root="$files/gpu-recovery/$driver_key"
+        level=0
+        if [ -f "$gpu_root/isolated" ]; then level=1; fi
+        if [ -f "$gpu_root/cold" ]; then level=2; fi
+        if [ -r "$previous" ] &&
+           grep -Fq "Host fault (signal 11) in $custom+" "$previous" &&
+           grep -Fq "Exit 139" "$previous" &&
+           ! grep -Fq 'GOW2018 buffers:' "$previous"; then
+            mkdir -p "$gpu_root"
+            if grep -Fq "GOW2018 GPU recovery: level=1 driver=$driver_key" "$previous"; then
+                : > "$gpu_root/cold"
+                level=2
+            elif [ "$level" = 0 ]; then
+                : > "$gpu_root/isolated"
+                level=1
+            fi
+        fi
+        case "$(setting gow2018_cold_boot)" in
+            1) level=2 ;;
+            0) if [ "$level" = 2 ]; then level=1; fi ;;
+        esac
+        if [ "$level" != 0 ]; then
+            export GOW3_GPU_USER_DIR="$gpu_root/runtime" MESA_SHADER_CACHE_DIR="$gpu_root/mesa"
+            mkdir -p "$GOW3_GPU_USER_DIR" "$MESA_SHADER_CACHE_DIR"
+        fi
+        if [ "$level" = 2 ]; then
+            export GOW3_DRIVER_CACHE=0 GOW3_PIPELINE_CACHE=0 MESA_SHADER_CACHE_DISABLE=true
+            export GOW3_GPU_COMPILER_WORKERS=1
+        fi
+        echo "GOW2018 GPU recovery: level=$level driver=$driver_key pipeline=${GOW3_PIPELINE_CACHE:-1} driverCache=${GOW3_DRIVER_CACHE:-1} workers=${GOW3_GPU_COMPILER_WORKERS:-2}"
+    fi
+fi
 export GOW3_ANDROID_INPUT=1 GOW3_PAD_FILE="$base/android-pad.state" GOW3_PAD_QUIET=1
 export GOW3_IME_FILE="$base/ime.request" GOW3_AUDIO_FIFO="$base/audio.fifo"
 export GOW3_PRESENT_SOCKET="$base/present.sock"

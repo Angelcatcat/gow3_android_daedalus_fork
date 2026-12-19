@@ -54,6 +54,11 @@ internal fun ModsScreen() {
         }
         Text(tr("Os filtros podem ocultar partículas. Reinicie o jogo após alterar.",
             "Filters may hide particles. Restart the game after changes."), color=colors.textMuted)
+        Toggle(tr("Driver importado · iniciar sem cache de pipelines", "Imported driver · start without pipeline caches"), ini["gow2018_cold_boot"] == "1") {
+            save(mapOf("gow2018_cold_boot" to if(it) "1" else "0"))
+        }
+        Text(tr("Para falhas ao abrir o jogo. Usa um compilador e pode causar engasgos. Reinicie o jogo.",
+            "For startup crashes. Uses one compiler worker and may cause stutter. Restart the game."), color=colors.textMuted)
         val mode = ini["gow2018_readback_mode"]?.takeIf { it in listOf("0","1","2","3","5") } ?: "1"
         Text(tr("Leitura da GPU · Readback Mode", "GPU readback mode"), color=colors.textPrimary)
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(5.dp)) {

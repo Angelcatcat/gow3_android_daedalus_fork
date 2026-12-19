@@ -207,7 +207,7 @@ index 3cec068..9f5ee52 100644
              // so do graphics fences deferred to it (the pipe was drained before this packet).
              if (rasterizer) {
 diff --git a/gpu/shadps4/video_core/buffer_cache/buffer_cache.cpp b/gpu/shadps4/video_core/buffer_cache/buffer_cache.cpp
-index 8b3c8aa..2f0090e 100644
+index 8b3c8aa..da0efdb 100644
 --- a/gpu/shadps4/video_core/buffer_cache/buffer_cache.cpp
 +++ b/gpu/shadps4/video_core/buffer_cache/buffer_cache.cpp
 @@ -21,6 +21,7 @@
@@ -230,7 +230,15 @@ index 8b3c8aa..2f0090e 100644
  struct BufferCache::Early {
      static constexpr u64 Window = 512_KB;
      static constexpr unsigned Count = 12;
-@@ -71,6 +73,7 @@ struct BufferCache::Early {
+@@ -64,13 +66,14 @@ struct BufferCache::Early {
+         VAddr base{};
+         const Buffer* arena{};
+         u64 tick{}, epoch{};
+-        bool valid{};
++        bool valid{}, paired{}, joined{};
+         boost::container::small_vector<vk::BufferCopy, 4> copies;
+     };
+     struct Hot {
          VAddr base{};
          u64 demand{};
          bool queued{};
@@ -238,15 +246,11 @@ index 8b3c8aa..2f0090e 100644
      };
      std::array<Hot, 2048> hot{};
      std::array<Ticket, Count> tickets{};
-@@ -78,6 +81,51 @@ struct BufferCache::Early {
+@@ -78,6 +81,37 @@ struct BufferCache::Early {
      std::atomic<u64> epoch{1};
      unsigned cursor{}, issued{}, used{};
      u64 cooldown{};
-+    bool split{}, speculative{}, async_fault{}, wide{};
-+    // Both policies keep cross-page requests on the exact path.
-+    bool EligibleOffset(u64 offset, u64 bytes) const {
-+        return bytes && offset < Page && bytes <= Page - offset && (wide || offset < 64);
-+    }
++    bool split{}, speculative{}, async_fault{}, pair_reads{};
 +    // Balanced is lossy. A CPU store near the start of a dense page is
 +    // evidence of reuse, not proof that the rest of the page is disposable.
 +    struct RecentPage {
@@ -269,18 +273,8 @@ index 8b3c8aa..2f0090e 100644
 +    bool CanReuse(VAddr page) {
 +        auto& h = HistoryFor(page);
 +        const u64 frame = Gow3Stats::gpu_frames.load(std::memory_order_relaxed);
-+        if (!h.frame || h.page != page || h.mapping != epoch.load(std::memory_order_acquire)) {
-+            GowGraphicsLog::reuseCold.fetch_add(1, std::memory_order_relaxed);
-+            return false;
-+        }
-+        if (frame - h.frame > 4) {
-+            GowGraphicsLog::reuseExpired.fetch_add(1, std::memory_order_relaxed);
-+            return false;
-+        }
-+        if (h.skips >= 2) {
-+            GowGraphicsLog::reuseLimit.fetch_add(1, std::memory_order_relaxed);
-+            return false;
-+        }
++        if (!h.frame || h.page != page || h.mapping != epoch.load(std::memory_order_acquire) ||
++            frame - h.frame > 4 || h.skips >= 2) return false;
 +        ++h.skips;
 +        return true;
 +    }
@@ -290,7 +284,7 @@ index 8b3c8aa..2f0090e 100644
      Buffer storage;
 
      explicit Early(const Vulkan::Instance& instance)
-@@ -87,7 +135,7 @@ struct BufferCache::Early {
+@@ -87,7 +121,7 @@ struct BufferCache::Early {
      Hot& Entry(VAddr base) { return hot[(base / Window) % hot.size()]; }
      void Demand(VAddr base, u64 tick) {
          auto& h = Entry(base);
@@ -299,7 +293,7 @@ index 8b3c8aa..2f0090e 100644
      }
      void Changed(VAddr addr, u64 size, u64 tick, bool written) {
          if (!size) return;
-@@ -98,7 +146,7 @@ struct BufferCache::Early {
+@@ -98,7 +132,7 @@ struct BufferCache::Early {
                  GowGraphicsLog::earlyInvalid.fetch_add(1, std::memory_order_relaxed);
              }
          }
@@ -308,7 +302,7 @@ index 8b3c8aa..2f0090e 100644
          for (VAddr base = Common::AlignDown(addr, Window); base < end; base += Window) {
              auto& h = Entry(base);
              if (h.base != base || !h.demand || tick - h.demand > 512 || h.queued) continue;
-@@ -116,29 +164,72 @@ struct BufferCache::Early {
+@@ -116,31 +150,82 @@ struct BufferCache::Early {
      }
  };
 
@@ -326,9 +320,8 @@ index 8b3c8aa..2f0090e 100644
 +    static const bool urgent = EmulatorSettingsImpl::Flag("GOW2018_URGENT", false);
 +    if (!urgent || !early || !Vulkan::DrawPipe::OnStageB() || early->split || early->pending.empty() ||
 +        scheduler.InRenderingScope()) return;
-     auto& e = *early;
-     const u64 tick = scheduler.CurrentTick();
--    if (tick < e.cooldown) return;
++    auto& e = *early;
++    const u64 tick = scheduler.CurrentTick();
 +    if (tick < e.pause_until || tick < e.cooldown) return;
 +    const auto base = e.pending.front();
 +    const auto& h = e.Entry(base);
@@ -358,8 +351,9 @@ index 8b3c8aa..2f0090e 100644
 +void BufferCache::RecordEarlyReadbacks(VAddr demand) {
 +    const bool fault = demand != ~VAddr{0};
 +    if (!early || !OwnsReadbackQueue() || (!fault && early->pending.empty())) return;
-+    auto& e = *early;
-+    const u64 tick = scheduler.CurrentTick();
+     auto& e = *early;
+     const u64 tick = scheduler.CurrentTick();
+-    if (tick < e.cooldown) return;
 +    if (!fault && tick < e.cooldown) return;
      // Back off when the workload stops reusing completed snapshots.
 -    if (e.issued >= 64) {
@@ -372,35 +366,56 @@ index 8b3c8aa..2f0090e 100644
      unsigned recorded = 0;
      const auto done = scheduler.GetWorkSemaphore()->KnownGpuTick();
 -    for (unsigned probe = 0; probe < 8 && !e.pending.empty() && recorded < 2; ++probe) {
-+    for (unsigned probe = 0; probe < (fault ? 1u : 8u) && (fault || !e.pending.empty()) && recorded < budget; ++probe) {
++    // Attach at most one already requested window to a mandatory fault
++    // transfer. Never wait for a slot or evict a live snapshot to do so.
++    const bool pair = fault && e.pair_reads && tick >= e.cooldown;
++    for (unsigned probe = 0; probe < 8 && recorded < budget; ++probe) {
++        const bool primary = fault && probe == 0;
++        const bool companion = fault && !primary;
++        if (companion && (!pair || recorded != 1)) break;
++        if (!primary && e.pending.empty()) break;
          auto& t = e.tickets[e.cursor];
-         if (t.tick > done) break; // never wait for a staging slot
+-        if (t.tick > done) break; // never wait for a staging slot
 -        const VAddr base = e.pending.front();
 -        e.pending.pop_front();
 -        auto& h = e.Entry(base);
 -        if (h.base != base || !h.queued) continue;
 -        h.queued = false;
 -        if (tick - h.demand > 512 || base >= (1ULL << ADDRESS_SPACE_BITS)) continue;
-+        const VAddr base = fault ? demand : e.pending.front();
-+        if (!fault) {
++        if (t.tick > done || (companion && t.valid)) break;
++        const VAddr base = primary ? demand : e.pending.front();
++        if (!primary) {
 +            e.pending.pop_front();
 +            auto& h = e.Entry(base);
 +            if (h.base != base || !h.queued) continue;
 +            h.queued = false;
-+            if (tick - h.demand > 512) continue;
++            if (tick - h.demand > 512 || (companion && base == demand)) continue;
 +        }
 +        if (base >= (1ULL << ADDRESS_SPACE_BITS)) continue;
          const auto* arena = address_space[base >> arena_page_bits];
          if (!arena || !arena->IsInBounds(base, Early::Window)) continue;
++        if (companion && e.Find(arena, base, tick + 1)) continue;
          const u64 epoch = e.epoch.load(std::memory_order_acquire);
-@@ -163,8 +254,13 @@ void BufferCache::RecordEarlyReadbacks() {
+         boost::container::small_vector<vk::BufferCopy, 4> copies;
+         u64 bytes = 0;
+@@ -160,11 +245,23 @@ void BufferCache::RecordEarlyReadbacks() {
+         t.tick = tick;
+         t.epoch = epoch;
+         t.valid = true;
++        t.paired = companion;
++        t.joined = false;
          t.copies = std::move(copies);
          runtime.CopyBuffer(arena, &e.storage, t.copies);
          e.cursor = (e.cursor + 1) % Early::Count;
-+        if (fault) {
++        if (primary) {
 +            ++recorded;
 +            GowGraphicsLog::faultBytes.fetch_add(bytes, std::memory_order_relaxed);
-+            break;
++            if (!pair) break;
++            continue;
++        }
++        if (companion) {
++            GowGraphicsLog::pairIssued.fetch_add(1, std::memory_order_relaxed);
++            GowGraphicsLog::pairBytes.fetch_add(bytes, std::memory_order_relaxed);
 +        }
          ++e.issued;
 -        ++recorded;
@@ -408,7 +423,7 @@ index 8b3c8aa..2f0090e 100644
          GowGraphicsLog::earlyBytes.fetch_add(bytes, std::memory_order_relaxed);
          GowGraphicsLog::earlyIssued.fetch_add(1, std::memory_order_relaxed);
      }
-@@ -234,13 +330,21 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
+@@ -234,13 +331,22 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
      runtime.FillBuffer(bda_pagetable_buffer.get(), 0u, bda_pagetable_size, 0u);
      auto* faults = GetFaultBuffer();
      runtime.FillBuffer(faults, 0u, faults->SizeBytes(), 0u);
@@ -428,12 +443,13 @@ index 8b3c8aa..2f0090e 100644
          } else {
 +            early->speculative = speculative;
 +            early->async_fault = async_fault;
-+            early->wide = balanced && EmulatorSettingsImpl::Flag("GOW2018_WIDE", false);
++            early->pair_reads = balanced && speculative && async_fault &&
++                EmulatorSettingsImpl::Flag("GOW2018_PAIR_READS", false);
 +            if (balanced) early->recent = std::make_unique<Early::RecentPage[]>(Early::History);
              // Also catch fills and image transfers outside ObtainBuffer.
              runtime.SetArenaWriteHook([](void* ctx, VAddr addr, u64 size) {
                  static_cast<Early*>(ctx)->Changed(addr, size, 0, false);
-@@ -268,7 +372,7 @@ void BufferCache::InvalidateMemory(VAddr device_addr, u64 size, bool assume_lock
+@@ -268,7 +374,7 @@ void BufferCache::InvalidateMemory(VAddr device_addr, u64 size, bool assume_lock
      bool flushed = false;
      memory_tracker->InvalidateRegion(device_addr, size, [&,this] {
          flushed = true;
@@ -442,7 +458,7 @@ index 8b3c8aa..2f0090e 100644
      }, fuse ? window : 0);
      if (extend && (!fuse || flushed)) {
          memory_tracker->ExtendWriteFault(Common::AlignDown(device_addr, window), window);
-@@ -296,14 +400,26 @@ void BufferCache::RunGuestCopy(const Gow3Copy::Item& item) {
+@@ -296,14 +402,26 @@ void BufferCache::RunGuestCopy(const Gow3Copy::Item& item) {
  void BufferCache::SmallGuestCopy(const Gow3Copy::Item& item) {
      // Tiny read-only stream constants have their own reserved slice. Copy
      // immediately to avoid queuing a recorder callback and waiting at a fence.
@@ -471,7 +487,7 @@ index 8b3c8aa..2f0090e 100644
      if (scheduler.IsRecordingDeferred() && !Gow3Toggle::Disabled(Gow3Toggle::PoolSmallCopies)) {
          scheduler.RecordHostCopy([item] { item.run(item); });
          return;
-@@ -311,8 +427,13 @@ void BufferCache::SmallGuestCopy(const Gow3Copy::Item& item) {
+@@ -311,8 +429,13 @@ void BufferCache::SmallGuestCopy(const Gow3Copy::Item& item) {
      Gow3Copy::QueueCopy(item);
  }
 
@@ -487,7 +503,7 @@ index 8b3c8aa..2f0090e 100644
          // Another queued fault may already have downloaded this page.
          // Recheck on the serialized GPU command path before touching the arena.
          if (is_write && !memory_tracker->IsRegionGpuModified(device_addr, size)) {
-@@ -341,8 +462,64 @@ void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool as
+@@ -341,8 +464,63 @@ void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool as
          }();
          const bool eligible = early && window_end-window_start == WindowSize &&
                                device_addr + size <= window_end;
@@ -502,7 +518,7 @@ index 8b3c8aa..2f0090e 100644
 +            const u64 offset = device_addr - page;
 +            if (snapshot && scheduler.IsFree(snapshot->tick)) {
 +                GowGraphicsLog::balancedReady.fetch_add(1, std::memory_order_relaxed);
-+            } else if (!early->EligibleOffset(offset, size)) {
++            } else if (offset >= 64 || !size || size > Early::Page - offset) {
 +                GowGraphicsLog::balancedOffset.fetch_add(1, std::memory_order_relaxed);
 +            } else {
 +                bool dense = false;
@@ -520,8 +536,6 @@ index 8b3c8aa..2f0090e 100644
 +                    gpu_modified_ranges.Subtract(page, Early::Page);
 +                    memory_tracker->MarkRegionAsCpuModified(device_addr, size);
 +                    memory_tracker->UnmarkRegionAsGpuModified(page, Early::Page);
-+                    if (offset >= 64)
-+                        GowGraphicsLog::reuseWide.fetch_add(1, std::memory_order_relaxed);
 +                    GowGraphicsLog::balancedReuse.fetch_add(1, std::memory_order_relaxed);
 +                    return;
 +                }
@@ -541,6 +555,7 @@ index 8b3c8aa..2f0090e 100644
 +                }
 +                GowGraphicsLog::faultFallback.fetch_add(1, std::memory_order_relaxed);
 +            } else if (!scheduler.IsFree(snapshot->tick)) {
++                snapshot->joined = true;
 +                wait_tick = snapshot->tick;
 +                GowGraphicsLog::faultJoined.fetch_add(1, std::memory_order_relaxed);
 +                return;
@@ -554,7 +569,7 @@ index 8b3c8aa..2f0090e 100644
          if (!predicted && batch && size<=WindowSize && memory_tracker->IsRegionGpuModified(device_addr,size)) {
              // Take the widest affordable cluster. Fall back to a smaller
              // one if the larger cluster contains an unrelated dense buffer.
-@@ -375,7 +552,16 @@ void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool as
+@@ -375,7 +553,16 @@ void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool as
      if (assume_locks) {
          flush_request();
      } else {
@@ -572,7 +587,7 @@ index 8b3c8aa..2f0090e 100644
      }
  }
 
-@@ -383,6 +569,7 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
+@@ -383,6 +570,7 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
      boost::container::small_vector<vk::BufferCopy, 1> copies;
      u64 total_size_bytes = 0;
      const VAddr arena_base = arena->cpu_addr;
@@ -580,7 +595,7 @@ index 8b3c8aa..2f0090e 100644
      memory_tracker->ForEachDownloadRange<false>(device_addr, size, [&](u64 address, u64 size) {
          const auto add_download = [&](VAddr start, VAddr end) {
              const u64 new_offset = start - arena_base;
-@@ -413,7 +600,9 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
+@@ -413,7 +601,9 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
                  [](const auto& a, const auto& b) {
                      return a.srcOffset == b.srcOffset && a.size == b.size;
                  })) {
@@ -591,7 +606,7 @@ index 8b3c8aa..2f0090e 100644
                  GowGraphicsLog::earlyWaits.fetch_add(1, std::memory_order_relaxed);
                  scheduler.Wait(t->tick);
              }
-@@ -431,6 +620,15 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
+@@ -431,6 +621,20 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
                      }
                  }
                  if (landed) {
@@ -604,10 +619,15 @@ index 8b3c8aa..2f0090e 100644
 +                        early->split_tick = 0;
 +                        GowGraphicsLog::splitReady.fetch_add(1, std::memory_order_relaxed);
 +                    }
++                    if (t->paired) {
++                        GowGraphicsLog::pairHits.fetch_add(1, std::memory_order_relaxed);
++                        if (ready && !t->joined)
++                            GowGraphicsLog::pairReady.fetch_add(1, std::memory_order_relaxed);
++                    }
                      ++early->used;
                      GowGraphicsLog::earlyHits.fetch_add(1, std::memory_order_relaxed);
                      memory_tracker->UnmarkRegionAsGpuModified(device_addr, size);
-@@ -453,8 +651,9 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
+@@ -453,8 +657,9 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
      download.buffer->Invalidate(download.offset, download.size);
      for (const auto& copy : copies) {
          auto* dst_addr = std::bit_cast<u8*>(arena_base + copy.srcOffset);
@@ -652,7 +672,7 @@ index 28238dc..66f1c5a 100644
      std::unique_ptr<Early> early;
 
 diff --git a/gpu/shadps4/video_core/gow_graphics_log.h b/gpu/shadps4/video_core/gow_graphics_log.h
-index 8b0df7f..f764364 100644
+index 8b0df7f..bcb94bb 100644
 --- a/gpu/shadps4/video_core/gow_graphics_log.h
 +++ b/gpu/shadps4/video_core/gow_graphics_log.h
 @@ -14,8 +14,8 @@ inline std::atomic<unsigned> totals[Count]{}, examples[Count]{}, packets{}, wind
@@ -666,7 +686,7 @@ index 8b0df7f..f764364 100644
  inline std::atomic<unsigned> skipAlpha{}, skipAdd{}, skipGeometry{}, fastSkips{}, geometryCandidates{};
  inline std::atomic<unsigned> emptyTables{}, missingSharp{};
  inline std::atomic<std::uint64_t> tableKeys[512]{};
-@@ -70,15 +70,41 @@ inline unsigned Missing(const Fetch& fetch, unsigned count) {
+@@ -70,15 +70,44 @@ inline unsigned Missing(const Fetch& fetch, unsigned count) {
          if (fetch.offsets[i] == 0xffffu) result |= 1u << i;
      return result;
  }
@@ -674,7 +694,8 @@ index 8b0df7f..f764364 100644
 +inline std::atomic<unsigned> faultIssued{}, faultJoined{}, faultRetry{}, faultCompleted{}, faultFallback{};
 +inline std::atomic<std::uint64_t> faultBytes{}, faultWaitUs{};
 +inline std::atomic<unsigned> balancedReady{}, balancedOffset{}, balancedSparse{}, balancedRefresh{}, balancedReuse{};
-+inline std::atomic<unsigned> reuseWide{}, reuseCold{}, reuseExpired{}, reuseLimit{};
++inline std::atomic<unsigned> copyHandoffs{}, handoffItems{}, pairIssued{}, pairHits{}, pairReady{};
++inline std::atomic<std::uint64_t> pairBytes{};
  inline void Report() {
      using namespace std;
      const auto n = window.fetch_add(1, memory_order_relaxed);
@@ -703,10 +724,12 @@ index 8b0df7f..f764364 100644
 +            n, faultIssued.exchange(0), faultJoined.exchange(0), faultCompleted.exchange(0),
 +            faultRetry.exchange(0), faultFallback.exchange(0), (unsigned long long)faultBytes.exchange(0),
 +            (unsigned long long)faultWaitUs.exchange(0));
-+    fprintf(stderr, "GOW2018 balanced: id=%u ready=%u offset=%u sparse=%u refresh=%u reusedPages=%u wideHits=%u cold=%u expired=%u limit=%u\n",
++    fprintf(stderr, "GOW2018 balanced: id=%u ready=%u offset=%u sparse=%u refresh=%u reusedPages=%u\n",
 +            n, balancedReady.exchange(0), balancedOffset.exchange(0), balancedSparse.exchange(0),
-+            balancedRefresh.exchange(0), balancedReuse.exchange(0),
-+            reuseWide.exchange(0), reuseCold.exchange(0), reuseExpired.exchange(0), reuseLimit.exchange(0));
++            balancedRefresh.exchange(0), balancedReuse.exchange(0));
++    fprintf(stderr, "GOW2018 overlap: id=%u handoffs=%u items=%u paired=%u hits=%u ready=%u bytes=%llu\n",
++            n, copyHandoffs.exchange(0), handoffItems.exchange(0), pairIssued.exchange(0),
++            pairHits.exchange(0), pairReady.exchange(0), (unsigned long long)pairBytes.exchange(0));
      unsigned values[Count]{};
      for (unsigned i = 0; i < Count; ++i) values[i] = totals[i].exchange(0, memory_order_relaxed);
      fprintf(stderr, "GOW2018 window: id=%u emptyBuf=%u shortened=%u emptyTex=%u invalidTex=%u dmaPages=%u tableBinds=%u emptyTables=%u missingSharp=%u queueReg=%u srtRuns=%u srtFault=%u srtNull=%u dmaScans=%u dmaOverflow=%u skipAlpha=%u skipAdd=%u skipGeometry=%u fastSkips=%u geometryCandidates=%u\n",
@@ -749,8 +772,51 @@ index 154a8d2..40d97f4 100644
      /// Stage A: guest memory the recording thread will write for work handed to it (storage
      /// buffers, DMA, WriteData, fences); constants overlapping it are bound there, not copied here.
      void NotePendingGpuWrite(VAddr address, u64 size);
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp
+index d894f4f..d49fc39 100644
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp
+@@ -12,6 +12,7 @@
+ #include <functional>
+
+ #include "gow3_copy.h"
++#include "video_core/gow_graphics_log.h"
+ #include "video_core/renderer_vulkan/vk_gpu_profiler.h"
+ #include "gow3_toggles.h"
+ #include "video_core/renderer_vulkan/vk_wait_diagnostics.h"
+@@ -235,8 +236,21 @@ void Scheduler::KickRecording(bool force) {
+     // Callers kick where nobody holds the raw command buffer: deferral resumes.
+     direct_mode = false;
+     // Batches of tens of KiB keep the queue handoff cheap relative to the work it carries.
++    // Only hand off at the existing safe boundaries. Do not flush Vulkan
++    // or bypass the completion checks before guest fences and submission.
++    static const bool early_handoff = [] {
++        const char* v = std::getenv("GOW2018_COPY_HANDOFF");
++        return v && v[0] == '1';
++    }();
+     if (!force && full_chunks.empty() && CurrentChunk().Size() < 32 * 1024) {
+-        return;
++        if (!early_handoff || host_copies_issued == copies_handed_off ||
++            queued_chunks.load(std::memory_order_acquire) != 0 ||
++            (CurrentChunk().Size() < 8192 && host_copies_issued - copies_handed_off < 8)) {
++            return;
++        }
++        GowGraphicsLog::copyHandoffs.fetch_add(1, std::memory_order_relaxed);
++        GowGraphicsLog::handoffItems.fetch_add(host_copies_issued - copies_handed_off,
++                                               std::memory_order_relaxed);
+     }
+     if (full_chunks.empty() && CurrentChunk().Empty()) {
+         return;
+@@ -259,6 +273,7 @@ void Scheduler::KickRecording(bool force) {
+         wake = recorder_sleeping;
+         queued_chunks.store(recorder_queue.size(), std::memory_order_release);
+     }
++    if (early_handoff) copies_handed_off = host_copies_issued;
+     full_chunks.clear();
+     // A busy recorder picks the new chunks up by itself: waking it is a syscall per draw.
+     if (wake) {
 diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.h b/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.h
-index 1fab09f..2ce8985 100644
+index 1fab09f..5740fce 100644
 --- a/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.h
 +++ b/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.h
 @@ -701,6 +701,7 @@ public:
@@ -772,3 +838,11 @@ index 1fab09f..2ce8985 100644
 
      /// Whether a render pass with exactly this state is open.
      [[nodiscard]] bool IsRenderingWith(const RenderState& state) const {
+@@ -950,6 +955,7 @@ private:
+     bool recorder_sleeping = false; ///< waiting on recorder_cv (guarded by recorder_mutex)
+     bool direct_mode = false; ///< the command buffer is recorded on the caller's thread
+     u64 host_copies_issued = 0;
++    u64 copies_handed_off = 0; // producer only, protected by kick_mutex
+     std::atomic<u64> host_copies_done{0};
+     std::atomic<u64> deferred_signals_issued{0}; ///< by the thread recording (A or B)
+     std::shared_ptr<std::atomic<u64>> deferred_signals_done =

@@ -45,9 +45,15 @@ export GOW2018_FILTER_ALPHA=1 GOW2018_FILTER_ADD=1
 if [ "$(setting gow2018_filter_alpha)" = 0 ]; then export GOW2018_FILTER_ALPHA=0; fi
 if [ "$(setting gow2018_filter_add)" = 0 ]; then export GOW2018_FILTER_ADD=0; fi
 export GOW2018_BATCH_BUFFERS=1
-export GOW3_READBACK_LINEAR=1 GOW3_READBACKS=1 GOW2018_ASYNC_FAULT=0 GOW2018_BALANCED=0
+export GOW3_READBACK_LINEAR=1 GOW3_READBACKS=1 GOW2018_ASYNC_FAULT=0 GOW2018_BALANCED=0 GOW2018_LIGHT_MASK=0
 case "$(setting gow2018_readback_mode)" in
     0) export GOW3_READBACKS=0 ;;
+    5) export GOW3_READBACKS=0
+       mask=$(setting gow2018_light_mask)
+       case "$mask" in
+           [0-9]|1[0-5]) export GOW2018_LIGHT_MASK="$mask" ;;
+           *) export GOW2018_LIGHT_MASK=3 ;;
+       esac ;;
     2) export GOW3_READBACKS=2 ;;
     3) export GOW2018_BALANCED=1 ;;
 esac
@@ -77,17 +83,13 @@ if [ "$(setting gow2018_test_urgent)" = 1 ]; then export GOW2018_URGENT=1; fi
 if [ "$GOW3_DRAW_PIPE" = 0 ]; then export GOW2018_LABELS=0 GOW2018_IB=0 GOW2018_URGENT=0; fi
 if [ "$GOW3_READBACKS" != 1 ]; then export GOW2018_PREFETCH=0; fi
 if [ "$GOW2018_PREFETCH" = 0 ]; then export GOW2018_BATCH4=0 GOW2018_URGENT=0; fi
-export GOW2018_RETRY_ASYNC=0
-if [ "$GOW2018_BALANCED$GOW2018_ASYNC_FAULT" = 11 ] && [ "$(setting gow2018_retry_async)" = 1 ]; then
-    export GOW2018_RETRY_ASYNC=1
-fi
 renderer=R26
-if [ "$GOW2018_CONST1K$GOW2018_UPLOAD$GOW2018_BATCH4$GOW3_DRAW_PIPE$GOW2018_ASYNC_FAULT$GOW2018_BALANCED" != 000000 ]; then
+if [ "$GOW2018_CONST1K$GOW2018_UPLOAD$GOW2018_BATCH4$GOW3_DRAW_PIPE$GOW2018_ASYNC_FAULT$GOW2018_BALANCED" != 000000 ] || [ "$GOW2018_LIGHT_MASK" != 0 ]; then
     [ -r "$runtime/parallel/libgow3gpu.so" ] || { echo 'Missing experimental renderer' >&2; exit 2; }
     export LD_LIBRARY_PATH="$runtime/parallel:$LD_LIBRARY_PATH"
     renderer=R26+tests
 fi
-echo "GOW2018 readback: mode=$GOW3_READBACKS linearImages=$GOW3_READBACK_LINEAR asyncFault=$GOW2018_ASYNC_FAULT prefetch=$GOW2018_PREFETCH balanced=$GOW2018_BALANCED retryAsync=$GOW2018_RETRY_ASYNC"
+echo "GOW2018 readback: mode=$GOW3_READBACKS linearImages=$GOW3_READBACK_LINEAR asyncFault=$GOW2018_ASYNC_FAULT prefetch=$GOW2018_PREFETCH balanced=$GOW2018_BALANCED lightMask=$GOW2018_LIGHT_MASK"
 echo "GOW2018 buffers policy: prefetch=$GOW2018_PREFETCH parallel=$GOW3_DRAW_PIPE extraKiB=192 inline=$GOW2018_INLINE_CONSTANTS renderer=$renderer"
 echo "GOW2018 tests: const1k=$GOW2018_CONST1K upload=$GOW2018_UPLOAD batch4=$GOW2018_BATCH4 pipe=$GOW3_DRAW_PIPE labels=$GOW2018_LABELS ib=$GOW2018_IB urgent=$GOW2018_URGENT"
 export GOW2018_FILTER_GEOMETRY=1 GOW3_DEFERRED_READBACK=1 GOW2018_WAIT_SITES=1

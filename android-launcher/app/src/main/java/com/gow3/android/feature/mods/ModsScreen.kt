@@ -54,7 +54,7 @@ internal fun ModsScreen() {
         }
         Text(tr("Os filtros podem ocultar partículas. Reinicie o jogo após alterar.",
             "Filters may hide particles. Restart the game after changes."), color=colors.textMuted)
-        val mode = ini["gow2018_readback_mode"]?.takeIf { it in listOf("0","1","2","3") } ?: "1"
+        val mode = ini["gow2018_readback_mode"]?.takeIf { it in listOf("0","1","2","3","5") } ?: "1"
         Text(tr("Leitura da GPU · Readback Mode", "GPU readback mode"), color=colors.textPrimary)
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(5.dp)) {
             for ((v,label) in listOf("0" to tr("0 · Off","0 · Off"), "1" to "1 · Relaxed", "2" to "2 · Precise")) {
@@ -64,27 +64,35 @@ internal fun ModsScreen() {
         Choice(tr("3 · Equilibrado (experimental)", "3 · Balanced (experimental)"),mode=="3",Modifier.fillMaxWidth()) {
             save(mapOf("gow2018_readback_mode" to "3"))
         }
+        Choice(tr("5 · Iluminação seletiva (teste)", "5 · Selective lighting (test)"),mode=="5",Modifier.fillMaxWidth()) {
+            save(mapOf("gow2018_readback_mode" to "5"))
+        }
+        if (mode == "5") {
+            Text(tr("Base 0. Só lê páginas de buffers pequenos ligados aos passes selecionados. A iluminação ainda precisa ser validada. Reinicie o jogo após alterar.",
+                "Mode 0 with page reads for small buffers bound to selected passes. Lighting is unverified. Restart after changes."), color=colors.textMuted)
+            val mask = ini["gow2018_light_mask"]?.toIntOrNull()?.takeIf { it in 0..15 } ?: 3
+            for ((bit, label) in listOf(1 to "HDR A · feaeedc6", 2 to "HDR B · a94de91b",
+                4 to tr("Composição HDR","HDR composition"), 8 to tr("Luz da cena","Scene lighting"))) {
+                Toggle(label, (mask and bit) != 0) { on ->
+                    val updated = if (on) mask or bit else mask and bit.inv()
+                    save(mapOf("gow2018_light_mask" to updated.toString()))
+                }
+            }
+        }
         if (mode == "3") {
             Text(tr("Usa Relaxed e reaproveita dados recentes em algumas escritas. Se houver sombras escuras ou artefatos, volte ao modo 1.",
                 "Uses Relaxed and reuses recent data for selected writes. Return to mode 1 if shadows darken or artifacts appear."), color=colors.textMuted)
         }
-        if (mode == "3" && ini["gow2018_async_fault"] == "1") {
-            Toggle(tr("Repetição assíncrona", "Async retry"), ini["gow2018_retry_async"] == "1") {
-                save(mapOf("gow2018_retry_async" to if(it) "1" else "0"))
-            }
-            Text(tr("Refaz uma leitura invalidada sem bloquear a fila de comandos. Reinicie o jogo após alterar.",
-                "Retries one invalidated read outside the command queue. Restart after changing."), color=colors.textMuted)
-        }
         Toggle(tr("Leitura de imagens lineares", "Readback Linear Images"), ini["gow2018_linear_images"] != "0") {
             save(mapOf("gow2018_linear_images" to if(it) "1" else "0"))
         }
-        if (mode != "0") {
+        if (mode != "0" && mode != "5") {
             Toggle("Async Fault", ini["gow2018_async_fault"] == "1") {
                 save(mapOf("gow2018_async_fault" to if(it) "1" else "0"))
             }
             Text(tr("A thread que acessou a memória aguarda os dados e libera a fila da GPU. Reinicie o jogo após alterar.",
                 "The requesting thread waits for data while the GPU queue continues. Restart after changing."), color=colors.textMuted)
-        } else {
+        } else if (mode == "0") {
             Text(tr("Off pode causar erros gráficos. Async Fault fica inativo.",
                 "Off may cause visual errors. Async Fault is inactive."), color=colors.textMuted)
         }
@@ -97,8 +105,8 @@ internal fun ModsScreen() {
                 "Prefetch, larger batches and priority reads are paused outside Relaxed and Balanced modes."),color=colors.textMuted)
         }
         Choice(tr("Restaurar leituras e testes da R26","Reset readbacks and tests to R26"),false,Modifier.fillMaxWidth()) {
-            save(mapOf("gow2018_readback_mode" to "1", "gow2018_linear_images" to "1",
-                "gow2018_retry_async" to "0", "gow2018_async_fault" to "0", "gow2018_prefetch" to "1",
+            save(mapOf("gow2018_readback_mode" to "1", "gow2018_light_mask" to "3", "gow2018_linear_images" to "1",
+                "gow2018_async_fault" to "0", "gow2018_prefetch" to "1",
                 "gow2018_inline_constants" to "1", "gow2018_defer" to "1",
                 "gow2018_test_const1k" to "0", "gow2018_test_upload" to "0",
                 "gow2018_test_batch4" to "0", "gow2018_test_pipe" to "0",

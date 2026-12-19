@@ -207,7 +207,7 @@ index 3cec068..9f5ee52 100644
              // so do graphics fences deferred to it (the pipe was drained before this packet).
              if (rasterizer) {
 diff --git a/gpu/shadps4/video_core/buffer_cache/buffer_cache.cpp b/gpu/shadps4/video_core/buffer_cache/buffer_cache.cpp
-index 8b3c8aa..30627fa 100644
+index 8b3c8aa..1b7aef3 100644
 --- a/gpu/shadps4/video_core/buffer_cache/buffer_cache.cpp
 +++ b/gpu/shadps4/video_core/buffer_cache/buffer_cache.cpp
 @@ -21,6 +21,7 @@
@@ -242,7 +242,7 @@ index 8b3c8aa..30627fa 100644
      std::atomic<u64> epoch{1};
      unsigned cursor{}, issued{}, used{};
      u64 cooldown{};
-+    bool split{}, speculative{}, async_fault{}, retry_async{};
++    bool split{}, speculative{}, async_fault{};
 +    // Balanced is lossy. A CPU store near the start of a dense page is
 +    // evidence of reuse, not proof that the rest of the page is disposable.
 +    struct RecentPage {
@@ -401,6 +401,8 @@ index 8b3c8aa..30627fa 100644
 -    if (EmulatorSettingsImpl::Flag("GOW2018_PREFETCH", false) &&
 -        !EmulatorSettingsImpl::Flag("GOW3_DRAW_PIPE", false) &&
 -        EmulatorSettings.GetReadbacksMode() == GpuReadbacksMode::Relaxed) {
++    if (EmulatorSettings.GetReadbacksMode() == GpuReadbacksMode::Disabled)
++        lighting_mask = static_cast<u32>(EmulatorSettingsImpl::Number("GOW2018_LIGHT_MASK", 0)) & 15u;
 +    const bool speculative = EmulatorSettingsImpl::Flag("GOW2018_PREFETCH", false) &&
 +        EmulatorSettings.GetReadbacksMode() == GpuReadbacksMode::Relaxed;
 +    const bool async_fault = EmulatorSettingsImpl::Flag("GOW2018_ASYNC_FAULT", false) &&
@@ -414,22 +416,78 @@ index 8b3c8aa..30627fa 100644
          } else {
 +            early->speculative = speculative;
 +            early->async_fault = async_fault;
-+            early->retry_async = balanced && async_fault &&
-+                EmulatorSettingsImpl::Flag("GOW2018_RETRY_ASYNC", false);
 +            if (balanced) early->recent = std::make_unique<Early::RecentPage[]>(Early::History);
              // Also catch fills and image transfers outside ObtainBuffer.
              runtime.SetArenaWriteHook([](void* ctx, VAddr addr, u64 size) {
                  static_cast<Early*>(ctx)->Changed(addr, size, 0, false);
-@@ -268,7 +359,7 @@ void BufferCache::InvalidateMemory(VAddr device_addr, u64 size, bool assume_lock
+@@ -253,7 +344,47 @@ BufferCache::~BufferCache() {
+     if (early) runtime.SetArenaWriteHook(nullptr, nullptr);
+ }
+
++// Hashes from the captured 01.35 HDR chain. These are candidates, not
++// fixed guest addresses. Track only small bound buffers with live GPU data.
++unsigned BufferCache::LightingGroup(u64 shader) {
++    switch (shader) {
++    case 0xfeaeedc6: return 1;
++    case 0xa94de91b: return 2;
++    case 0x7605787f: case 0xa78f6982: return 4;
++    case 0xafdbc1fc: case 0x6aa2ce6d: case 0xdea34fc8: case 0x0bbbebd2:
++    case 0x5aaf6262: case 0xf1e44039: case 0xd60a9bd8: case 0x127e63d9: return 8;
++    default: return 0;
++    }
++}
++
++void BufferCache::TagLighting(u64 shader, VAddr addr, u64 size) {
++    const unsigned group = LightingGroup(shader);
++    if (!(lighting_mask & group) || !size || addr >= (1ULL << ADDRESS_SPACE_BITS) ||
++        size > (1ULL << ADDRESS_SPACE_BITS) - addr) return;
++    const auto index = std::countr_zero(group);
++    GowGraphicsLog::lightBindings[index].fetch_add(1, std::memory_order_relaxed);
++    if (size > TRACKER_BYTES_PER_PAGE) {
++        GowGraphicsLog::lightLarge[index].fetch_add(1, std::memory_order_relaxed);
++        return;
++    }
++    bool tagged = false;
++    gpu_modified_ranges.ForEachInRange(addr, size, [&](VAddr lo, VAddr hi) {
++        if (hi > lo) tagged |= memory_tracker->TagLighting(lo, hi - lo);
++    });
++    if (tagged)
++        GowGraphicsLog::lightTagged[index].fetch_add(1, std::memory_order_relaxed);
++}
++
+ void BufferCache::InvalidateMemory(VAddr device_addr, u64 size, bool assume_locks, bool fault) {
++    const bool lighting = lighting_mask && fault && size && size <= TRACKER_BYTES_PER_PAGE;
++    if (lighting) {
++        const auto left = TRACKER_BYTES_PER_PAGE - device_addr % TRACKER_BYTES_PER_PAGE;
++        if (size > left) {
++            InvalidateMemory(device_addr, left, assume_locks, true);
++            InvalidateMemory(device_addr + left, size - left, assume_locks, true);
++            return;
++        }
++    }
+     if (early && !fault) early->epoch.fetch_add(1, std::memory_order_release);
+     static const u64 window = [] {
+         const char* env = std::getenv("GOW3_FAULT_WINDOW");
+@@ -268,8 +399,16 @@ void BufferCache::InvalidateMemory(VAddr device_addr, u64 size, bool assume_lock
      bool flushed = false;
      memory_tracker->InvalidateRegion(device_addr, size, [&,this] {
          flushed = true;
 -        ReadMemory(device_addr, size, true, assume_locks);
-+        ReadMemory(device_addr, size, true, assume_locks, fault);
-     }, fuse ? window : 0);
+-    }, fuse ? window : 0);
++        if (lighting) {
++            const auto begin = std::chrono::steady_clock::now();
++            ReadMemory(device_addr, size, true, assume_locks, fault);
++            const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
++                std::chrono::steady_clock::now() - begin).count();
++            GowGraphicsLog::lightUs.fetch_add(elapsed, std::memory_order_relaxed);
++        } else {
++            ReadMemory(device_addr, size, true, assume_locks, fault);
++        }
++    }, fuse ? window : 0, lighting);
      if (extend && (!fuse || flushed)) {
          memory_tracker->ExtendWriteFault(Common::AlignDown(device_addr, window), window);
-@@ -296,14 +387,26 @@ void BufferCache::RunGuestCopy(const Gow3Copy::Item& item) {
+     } else if (fuse) {
+@@ -296,14 +435,26 @@ void BufferCache::RunGuestCopy(const Gow3Copy::Item& item) {
  void BufferCache::SmallGuestCopy(const Gow3Copy::Item& item) {
      // Tiny read-only stream constants have their own reserved slice. Copy
      // immediately to avoid queuing a recorder callback and waiting at a fence.
@@ -458,7 +516,7 @@ index 8b3c8aa..30627fa 100644
      if (scheduler.IsRecordingDeferred() && !Gow3Toggle::Disabled(Gow3Toggle::PoolSmallCopies)) {
          scheduler.RecordHostCopy([item] { item.run(item); });
          return;
-@@ -311,8 +414,14 @@ void BufferCache::SmallGuestCopy(const Gow3Copy::Item& item) {
+@@ -311,8 +462,13 @@ void BufferCache::SmallGuestCopy(const Gow3Copy::Item& item) {
      Gow3Copy::QueueCopy(item);
  }
 
@@ -467,15 +525,32 @@ index 8b3c8aa..30627fa 100644
 +void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool assume_locks, bool fault) {
 +    // A guest fault can wait on the submitted timeline outside Liverpool.
 +    // Never retain an arena, ticket pointer or tracker lock across the wait.
-+    u64 wait_tick = 0, next_tick = 0;
-+    unsigned waits = 0;
++    u64 wait_tick = 0;
 +    const bool can_wait = !assume_locks && early && early->async_fault;
 +    const bool selective = fault && is_write && !assume_locks && early && early->recent;
-+    const auto flush_request = [this, device_addr, size, is_write, can_wait, selective, &wait_tick, &next_tick, &waits] {
++    const auto flush_request = [this, device_addr, size, is_write, can_wait, selective, fault, &wait_tick] {
          // Another queued fault may already have downloaded this page.
          // Recheck on the serialized GPU command path before touching the arena.
          if (is_write && !memory_tracker->IsRegionGpuModified(device_addr, size)) {
-@@ -341,8 +450,70 @@ void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool as
+@@ -324,6 +480,17 @@ void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool as
+         const u32 last_block = (device_addr + size - 1) >> block_shift;
+         const auto* arena = GetArena(first_block, last_block);
+
++        if (lighting_mask && fault && is_write) {
++            const auto [base, length] = memory_tracker->LightSpan(device_addr);
++            if (length) {
++                GowGraphicsLog::lightPages.fetch_add(length / TRACKER_BYTES_PER_PAGE,
++                                                     std::memory_order_relaxed);
++                GowGraphicsLog::writeRequests.fetch_add(1, std::memory_order_relaxed);
++                DownloadMemory(arena, base, length);
++            }
++            memory_tracker->MarkRegionAsCpuModified(device_addr, size);
++            return;
++        }
+         // GPU-modified ranges come as many small scattered islands,
+         // so the download is widened to a window around the request
+         constexpr u64 WindowSize = 512_KB;
+@@ -341,8 +508,62 @@ void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool as
          }();
          const bool eligible = early && window_end-window_start == WindowSize &&
                                device_addr + size <= window_end;
@@ -513,17 +588,7 @@ index 8b3c8aa..30627fa 100644
 +                }
 +            }
 +        }
-+        // A write or remap can supersede the transfer while the guest waits.
-+        // Only the first replacement may wait outside Liverpool. Re-evaluate the
-+        // mapping, ownership and dirty ranges on every command. Never skip a
-+        // transfer on retry, even when the page would qualify for balanced reuse.
-+        const bool replaced = wait_tick && (!snapshot || snapshot->tick != wait_tick);
-+        const bool retry = replaced && waits == 1 && selective && early->retry_async;
-+        if (replaced) {
-+            GowGraphicsLog::faultRetry.fetch_add(1, std::memory_order_relaxed);
-+            if (waits == 2) GowGraphicsLog::exhausted.fetch_add(1, std::memory_order_relaxed);
-+        }
-+        if (can_wait && (!wait_tick || retry) && eligible && OwnsReadbackQueue() &&
++        if (can_wait && !wait_tick && eligible && OwnsReadbackQueue() &&
 +            memory_tracker->IsRegionGpuModified(device_addr, size)) {
 +            if (!snapshot) {
 +                const auto slot = early->cursor;
@@ -531,33 +596,32 @@ index 8b3c8aa..30627fa 100644
 +                RecordEarlyReadbacks(window_start);
 +                if (early->cursor != slot) {
 +                    scheduler.Flush();
-+                    next_tick = tick;
-+                    if (retry) GowGraphicsLog::rearmed.fetch_add(1, std::memory_order_relaxed);
++                    wait_tick = tick;
 +                    GowGraphicsLog::faultIssued.fetch_add(1, std::memory_order_relaxed);
 +                    return;
 +                }
 +                GowGraphicsLog::faultFallback.fetch_add(1, std::memory_order_relaxed);
 +            } else if (!scheduler.IsFree(snapshot->tick)) {
-+                next_tick = snapshot->tick;
-+                if (retry) GowGraphicsLog::rejoined.fetch_add(1, std::memory_order_relaxed);
++                wait_tick = snapshot->tick;
 +                GowGraphicsLog::faultJoined.fetch_add(1, std::memory_order_relaxed);
 +                return;
 +            }
 +        }
++        // Recheck the arena, mapping epoch and exact dirty spans after waking.
++        // A replacement or invalidated ticket goes through the normal path once.
++        if (wait_tick && (!snapshot || snapshot->tick != wait_tick))
++            GowGraphicsLog::faultRetry.fetch_add(1, std::memory_order_relaxed);
 +        const bool predicted = snapshot != nullptr;
          if (!predicted && batch && size<=WindowSize && memory_tracker->IsRegionGpuModified(device_addr,size)) {
              // Take the widest affordable cluster. Fall back to a smaller
              // one if the larger cluster contains an unrelated dense buffer.
-@@ -375,7 +546,19 @@ void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool as
+@@ -375,7 +596,16 @@ void BufferCache::ReadMemory(VAddr device_addr, u64 size, bool is_write, bool as
      if (assume_locks) {
          flush_request();
      } else {
 -        liverpool->SendCommand<true>(std::move(flush_request));
 +        liverpool->SendCommand<true>(flush_request);
-+        while (next_tick) {
-+            wait_tick = next_tick;
-+            next_tick = 0;
-+            ++waits;
++        if (wait_tick) {
 +            const auto start = std::chrono::steady_clock::now();
 +            scheduler.GetWorkSemaphore()->Wait(wait_tick);
 +            const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
@@ -569,7 +633,7 @@ index 8b3c8aa..30627fa 100644
      }
  }
 
-@@ -383,6 +566,7 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
+@@ -383,6 +613,7 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
      boost::container::small_vector<vk::BufferCopy, 1> copies;
      u64 total_size_bytes = 0;
      const VAddr arena_base = arena->cpu_addr;
@@ -577,7 +641,7 @@ index 8b3c8aa..30627fa 100644
      memory_tracker->ForEachDownloadRange<false>(device_addr, size, [&](u64 address, u64 size) {
          const auto add_download = [&](VAddr start, VAddr end) {
              const u64 new_offset = start - arena_base;
-@@ -413,7 +597,9 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
+@@ -413,7 +644,9 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
                  [](const auto& a, const auto& b) {
                      return a.srcOffset == b.srcOffset && a.size == b.size;
                  })) {
@@ -588,7 +652,7 @@ index 8b3c8aa..30627fa 100644
                  GowGraphicsLog::earlyWaits.fetch_add(1, std::memory_order_relaxed);
                  scheduler.Wait(t->tick);
              }
-@@ -431,6 +617,15 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
+@@ -431,6 +664,15 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
                      }
                  }
                  if (landed) {
@@ -604,7 +668,7 @@ index 8b3c8aa..30627fa 100644
                      ++early->used;
                      GowGraphicsLog::earlyHits.fetch_add(1, std::memory_order_relaxed);
                      memory_tracker->UnmarkRegionAsGpuModified(device_addr, size);
-@@ -453,8 +648,9 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
+@@ -453,8 +695,9 @@ void BufferCache::DownloadMemory(const Buffer* arena, VAddr device_addr, u64 siz
      download.buffer->Invalidate(download.offset, download.size);
      for (const auto& copy : copies) {
          auto* dst_addr = std::bit_cast<u8*>(arena_base + copy.srcOffset);
@@ -617,10 +681,20 @@ index 8b3c8aa..30627fa 100644
      memory_tracker->UnmarkRegionAsGpuModified(device_addr, size);
  }
 diff --git a/gpu/shadps4/video_core/buffer_cache/buffer_cache.h b/gpu/shadps4/video_core/buffer_cache/buffer_cache.h
-index 28238dc..66f1c5a 100644
+index 28238dc..209eded 100644
 --- a/gpu/shadps4/video_core/buffer_cache/buffer_cache.h
 +++ b/gpu/shadps4/video_core/buffer_cache/buffer_cache.h
-@@ -89,7 +89,7 @@ public:
+@@ -57,6 +57,9 @@ public:
+                          AmdGpu::Liverpool* liverpool, TextureCache& texture_cache,
+                          PageManager& tracker);
+     ~BufferCache();
++    u32 LightingMask() const { return lighting_mask; }
++    static unsigned LightingGroup(u64 shader);
++    void TagLighting(u64 shader, VAddr addr, u64 size);
+
+     /// Returns a pointer to GDS device local buffer.
+     [[nodiscard]] const Buffer* GetGdsBuffer() const noexcept {
+@@ -89,7 +92,7 @@ public:
                            bool fault = false);
 
      /// Flushes any GPU modified buffer in the logical page range back to CPU memory.
@@ -629,7 +703,7 @@ index 28238dc..66f1c5a 100644
 
      /// Finds a buffer for the specified region.
      [[nodiscard]] std::pair<const Buffer*, u64> ObtainBuffer(VAddr device_addr, u32 size,
-@@ -111,7 +111,9 @@ public:
+@@ -111,7 +114,9 @@ public:
 
      /// Processes the fault buffer.
      void ProcessFaultBuffer();
@@ -640,7 +714,13 @@ index 28238dc..66f1c5a 100644
 
      /// Synchronizes all buffers needed for DMA.
      void SynchronizeDmaBuffers();
-@@ -171,6 +173,7 @@ private:
+@@ -166,11 +171,13 @@ private:
+     AmdGpu::Liverpool* liverpool;
+     Core::MemoryManager* memory;
+     TextureCache& texture_cache;
++    u32 lighting_mask{};
+     std::unique_ptr<MemoryTracker> memory_tracker;
+
      StreamBuffer stream_buffer;
      Buffer gds_buffer;
      RangeSet gpu_modified_ranges;
@@ -648,8 +728,118 @@ index 28238dc..66f1c5a 100644
      struct Early;
      std::unique_ptr<Early> early;
 
+diff --git a/gpu/shadps4/video_core/buffer_cache/memory_tracker.h b/gpu/shadps4/video_core/buffer_cache/memory_tracker.h
+index 2b5bbf7..cc7e3db 100644
+--- a/gpu/shadps4/video_core/buffer_cache/memory_tracker.h
++++ b/gpu/shadps4/video_core/buffer_cache/memory_tracker.h
+@@ -73,17 +73,62 @@ public:
+                             });
+     }
+
++    bool TagLighting(VAddr addr, u64 size) {
++        bool found = false;
++        IteratePages<false>(addr, size, [&](RegionManager* manager, u64 offset, size_t n) {
++            std::scoped_lock lk{manager->lock};
++            for (u64 i = offset / TRACKER_BYTES_PER_PAGE;
++                 i <= (offset + n - 1) / TRACKER_BYTES_PER_PAGE; ++i) {
++                if (manager->light_live.Get(i) &&
++                    manager->template IsRegionModified<Type::GPU>(i * TRACKER_BYTES_PER_PAGE,
++                                                                  TRACKER_BYTES_PER_PAGE) &&
++                    !manager->template IsRegionModified<Type::CPU>(i * TRACKER_BYTES_PER_PAGE,
++                                                                   TRACKER_BYTES_PER_PAGE)) {
++                    manager->light.SetRange(i, i + 1);
++                    found = true;
++                }
++            }
++        });
++        return found;
++    }
++
++    // Restrict a transfer to adjacent marked pages in a single 16 KiB block.
++    // This fits the smallest arena block and never crosses a region boundary.
++    std::pair<VAddr, u64> LightSpan(VAddr addr) {
++        std::pair<VAddr, u64> result{addr, 0};
++        IteratePages<false>(addr, 1, [&](RegionManager* manager, u64 offset, size_t) {
++            std::scoped_lock lk{manager->lock};
++            const u64 page = offset / TRACKER_BYTES_PER_PAGE;
++            const auto marked = [&](u64 i) {
++                return manager->light.Get(i) && manager->light_live.Get(i) &&
++                    manager->template IsRegionModified<Type::GPU>(i * TRACKER_BYTES_PER_PAGE,
++                                                                  TRACKER_BYTES_PER_PAGE) &&
++                    !manager->template IsRegionModified<Type::CPU>(i * TRACKER_BYTES_PER_PAGE,
++                                                                   TRACKER_BYTES_PER_PAGE);
++            };
++            if (!marked(page)) return;
++            u64 first = page, last = page + 1;
++            while (first % 4 && marked(first - 1)) --first;
++            while (last % 4 && marked(last)) ++last;
++            result = {manager->GetCpuAddr() + first * TRACKER_BYTES_PER_PAGE,
++                      (last - first) * TRACKER_BYTES_PER_PAGE};
++        });
++        return result;
++    }
++
+     /// Removes all protection from a page and ensures GPU data has been flushed if requested
+-    void InvalidateRegion(VAddr cpu_addr, u64 size, auto&& on_flush, u64 window = 0) noexcept {
++    void InvalidateRegion(VAddr cpu_addr, u64 size, auto&& on_flush, u64 window = 0, bool lighting = false) noexcept {
+         IteratePages<false>(
+-            cpu_addr, size, [&on_flush, window](RegionManager* manager, u64 offset, size_t size) {
++            cpu_addr, size, [&on_flush, window, lighting](RegionManager* manager, u64 offset, size_t size) {
+                 const bool should_flush = [&] {
+                     // Perform both the GPU modification check and CPU state change with the lock
+                     // in case we are racing with GPU thread trying to mark the page as GPU
+                     // modified. If we need to flush the flush function is going to perform CPU
+                     // state change.
+                     std::scoped_lock lk{manager->lock};
+-                    if (EmulatorSettings.GetReadbacksMode() != GpuReadbacksMode::Disabled &&
++                    const auto page = offset / TRACKER_BYTES_PER_PAGE;
++                    if ((EmulatorSettings.GetReadbacksMode() != GpuReadbacksMode::Disabled ||
++                         (lighting && manager->light.AnyInRange(page, page + 1))) &&
+                         manager->template IsRegionModified<Type::GPU>(offset, size)) {
+                         return true;
+                     }
+diff --git a/gpu/shadps4/video_core/buffer_cache/region_manager.h b/gpu/shadps4/video_core/buffer_cache/region_manager.h
+index ccd277c..0877990 100644
+--- a/gpu/shadps4/video_core/buffer_cache/region_manager.h
++++ b/gpu/shadps4/video_core/buffer_cache/region_manager.h
+@@ -41,6 +41,8 @@ public:
+         : tracker{tracker_}, cpu_addr{cpu_addr_} {
+         cpu.Fill();
+         gpu.Clear();
++        light.Clear();
++        light_live.Clear();
+         writeable.Fill();
+         readable.Fill();
+     }
+@@ -94,6 +96,17 @@ public:
+         }
+
+         RegionBits& bits = GetRegionBits<type>();
++        if constexpr ((type == Type::CPU && enable) || (type == Type::GPU && !enable)) {
++            light.UnsetRange(start_page, end_page);
++            light_live.UnsetRange(start_page, end_page);
++        } else if constexpr (type == Type::GPU && enable) {
++            // Disabled readback leaves GPU dirty bits set after CPU uploads.
++            // Only a fresh GPU writer can qualify a reused page again.
++            const auto complete_begin = Common::DivCeil(offset, TRACKER_BYTES_PER_PAGE);
++            const auto complete_end = (offset + size) / TRACKER_BYTES_PER_PAGE;
++            if (complete_begin < complete_end) light.UnsetRange(complete_begin, complete_end);
++            light_live.SetRange(start_page, end_page);
++        }
+         if constexpr (type == Type::CPU && enable) {
+             CountWriteFaults(start_page, end_page);
+         }
+@@ -199,6 +212,8 @@ public:
+         return bits.AnyInRange(start_page, end_page);
+     }
+
++    // Accessed only under the same region lock as the CPU/GPU dirty bits.
++    RegionBits light{}, light_live{};
+     LockType lock;
+
+ private:
 diff --git a/gpu/shadps4/video_core/gow_graphics_log.h b/gpu/shadps4/video_core/gow_graphics_log.h
-index 8b0df7f..f25abcd 100644
+index 8b0df7f..e8385be 100644
 --- a/gpu/shadps4/video_core/gow_graphics_log.h
 +++ b/gpu/shadps4/video_core/gow_graphics_log.h
 @@ -14,8 +14,8 @@ inline std::atomic<unsigned> totals[Count]{}, examples[Count]{}, packets{}, wind
@@ -663,7 +853,7 @@ index 8b0df7f..f25abcd 100644
  inline std::atomic<unsigned> skipAlpha{}, skipAdd{}, skipGeometry{}, fastSkips{}, geometryCandidates{};
  inline std::atomic<unsigned> emptyTables{}, missingSharp{};
  inline std::atomic<std::uint64_t> tableKeys[512]{};
-@@ -70,15 +70,42 @@ inline unsigned Missing(const Fetch& fetch, unsigned count) {
+@@ -70,15 +70,53 @@ inline unsigned Missing(const Fetch& fetch, unsigned count) {
          if (fetch.offsets[i] == 0xffffu) result |= 1u << i;
      return result;
  }
@@ -671,7 +861,8 @@ index 8b0df7f..f25abcd 100644
 +inline std::atomic<unsigned> faultIssued{}, faultJoined{}, faultRetry{}, faultCompleted{}, faultFallback{};
 +inline std::atomic<std::uint64_t> faultBytes{}, faultWaitUs{};
 +inline std::atomic<unsigned> balancedReady{}, balancedOffset{}, balancedSparse{}, balancedRefresh{}, balancedReuse{};
-+inline std::atomic<unsigned> rearmed{}, rejoined{}, exhausted{};
++inline std::atomic<std::uint64_t> lightUs{};
++inline std::atomic<unsigned> lightPages{}, lightBindings[4]{}, lightTagged[4]{}, lightLarge[4]{};
  inline void Report() {
      using namespace std;
      const auto n = window.fetch_add(1, memory_order_relaxed);
@@ -703,13 +894,23 @@ index 8b0df7f..f25abcd 100644
 +    fprintf(stderr, "GOW2018 balanced: id=%u ready=%u offset=%u sparse=%u refresh=%u reusedPages=%u\n",
 +            n, balancedReady.exchange(0), balancedOffset.exchange(0), balancedSparse.exchange(0),
 +            balancedRefresh.exchange(0), balancedReuse.exchange(0));
-+    fprintf(stderr, "GOW2018 retry: id=%u rearmed=%u rejoined=%u exhausted=%u\n",
-+            n, rearmed.exchange(0), rejoined.exchange(0), exhausted.exchange(0));
++    const auto pages = lightPages.exchange(0);
++    const auto us = lightUs.exchange(0);
++    if (pages || us) fprintf(stderr, "GOW2018 lightPages: id=%u pages=%u requestUs=%llu\n",
++                             n, pages, (unsigned long long)us);
++    for (unsigned i=0; i<4; ++i) {
++        const auto bound=lightBindings[i].exchange(0);
++        const auto tagged=lightTagged[i].exchange(0);
++        const auto large=lightLarge[i].exchange(0);
++        if (bound || tagged || large)
++            fprintf(stderr, "GOW2018 lighting: id=%u group=%u bindings=%u dirty=%u large=%u\n",
++                    n, 1u << i, bound, tagged, large);
++    }
      unsigned values[Count]{};
      for (unsigned i = 0; i < Count; ++i) values[i] = totals[i].exchange(0, memory_order_relaxed);
      fprintf(stderr, "GOW2018 window: id=%u emptyBuf=%u shortened=%u emptyTex=%u invalidTex=%u dmaPages=%u tableBinds=%u emptyTables=%u missingSharp=%u queueReg=%u srtRuns=%u srtFault=%u srtNull=%u dmaScans=%u dmaOverflow=%u skipAlpha=%u skipAdd=%u skipGeometry=%u fastSkips=%u geometryCandidates=%u\n",
 diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp
-index ffc0579..16016cf 100644
+index ffc0579..4d14601 100644
 --- a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp
 +++ b/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp
 @@ -719,6 +719,14 @@ void Rasterizer::NotePendingGpuWrite(VAddr address, u64 size) {
@@ -735,6 +936,22 @@ index ffc0579..16016cf 100644
      runtime.TickFrame();
  }
 
+@@ -2554,6 +2563,15 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
+                 }
+                 const auto [buffer, offset] = buffer_cache.ObtainBuffer(
+                     vsharp.base_address, size, desc.is_written, desc.is_formatted);
++                if (probe17.trace && size && buffer_cache.LightingGroup(stage.pgm_hash)) {
++                    std::fprintf(probe17.trace,
++                        "  buffer shader=%llx slot=%u addr=%llx bytes=%llu write=%d gpu=%d\n",
++                        (unsigned long long)stage.pgm_hash, buffer_index,
++                        (unsigned long long)vsharp.base_address, (unsigned long long)size,
++                        int(desc.is_written), int(buffer_cache.IsRegionGpuModified(vsharp.base_address, size)));
++                }
++                if (buffer_cache.LightingMask())
++                    buffer_cache.TagLighting(stage.pgm_hash, vsharp.base_address, size);
+                 const u64 offset_aligned = Common::AlignDown(offset, alignment);
+                 const u64 adjust = offset - offset_aligned;
+                 if (adjust % 4 != 0) {
 diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.h b/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.h
 index 154a8d2..40d97f4 100644
 --- a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.h

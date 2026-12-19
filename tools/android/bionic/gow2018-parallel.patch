@@ -428,8 +428,8 @@ index 8b3c8aa..ccd58c3 100644
 +// fixed guest addresses. Track only small bound buffers with live GPU data.
 +unsigned BufferCache::LightingGroup(u64 shader) {
 +    switch (shader) {
-+    case 0xfeaeedc6: return 1;
-+    case 0xa94de91b: return 2;
++    case 0x1c223321: case 0xfeaeedc6: return 1;
++    case 0x38c7b95b: case 0xcbfa423f: case 0xc78d8517: case 0xa94de91b: return 2;
 +    case 0x7605787f: case 0xa78f6982: return 4;
 +    case 0xafdbc1fc: case 0x6aa2ce6d: case 0xdea34fc8: case 0x0bbbebd2:
 +    case 0x5aaf6262: case 0xf1e44039: case 0xd60a9bd8: case 0x127e63d9: return 8;
@@ -694,17 +694,27 @@ diff --git a/gpu/shadps4/video_core/buffer_cache/buffer_cache.h b/gpu/shadps4/vi
 index 28238dc..209eded 100644
 --- a/gpu/shadps4/video_core/buffer_cache/buffer_cache.h
 +++ b/gpu/shadps4/video_core/buffer_cache/buffer_cache.h
-@@ -57,6 +57,9 @@ public:
+@@ -57,6 +57,19 @@ public:
                           AmdGpu::Liverpool* liverpool, TextureCache& texture_cache,
                           PageManager& tracker);
      ~BufferCache();
 +    u32 LightingMask() const { return lighting_mask; }
 +    static unsigned LightingGroup(u64 shader);
++    // R41: correlate writable slots with mode 3 transfers. Slots 4/5 also
++    // bind 46 MB arenas that must not become readback candidates.
++    static bool LightingSlot(u64 shader, u32 slot, bool written) {
++        switch (shader) {
++        case 0x1c223321: return written && slot == 2;
++        case 0x38c7b95b: return written && (slot == 7 || slot == 8 || slot == 10 || slot == 14);
++        case 0xcbfa423f: case 0xc78d8517: return written && (slot == 6 || slot == 7);
++        default: return true; // Preserve existing HDR input tagging.
++        }
++    }
 +    void TagLighting(u64 shader, VAddr addr, u64 size);
 
      /// Returns a pointer to GDS device local buffer.
      [[nodiscard]] const Buffer* GetGdsBuffer() const noexcept {
-@@ -89,7 +92,7 @@ public:
+@@ -89,7 +102,7 @@ public:
                            bool fault = false);
 
      /// Flushes any GPU modified buffer in the logical page range back to CPU memory.
@@ -713,7 +723,7 @@ index 28238dc..209eded 100644
 
      /// Finds a buffer for the specified region.
      [[nodiscard]] std::pair<const Buffer*, u64> ObtainBuffer(VAddr device_addr, u32 size,
-@@ -111,7 +114,9 @@ public:
+@@ -111,7 +124,9 @@ public:
 
      /// Processes the fault buffer.
      void ProcessFaultBuffer();
@@ -724,7 +734,7 @@ index 28238dc..209eded 100644
 
      /// Synchronizes all buffers needed for DMA.
      void SynchronizeDmaBuffers();
-@@ -166,11 +171,13 @@ private:
+@@ -166,11 +181,13 @@ private:
      AmdGpu::Liverpool* liverpool;
      Core::MemoryManager* memory;
      TextureCache& texture_cache;
@@ -1009,7 +1019,7 @@ index ffc0579..9a96d2f 100644
      runtime.TickFrame();
  }
 
-@@ -2552,8 +2563,20 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
+@@ -2552,8 +2563,21 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
                      LOG_DEBUG(Render, "Clamped size from {} to {} for stage {:#x}",
                                requested, size, stage.pgm_hash);
                  }
@@ -1025,7 +1035,8 @@ index ffc0579..9a96d2f 100644
 +                        (unsigned long long)vsharp.base_address, (unsigned long long)size,
 +                        int(desc.is_written), int(buffer_cache.IsRegionGpuModified(vsharp.base_address, size)));
 +                }
-+                if (buffer_cache.LightingMask())
++                if (buffer_cache.LightingMask() &&
++                    buffer_cache.LightingSlot(stage.pgm_hash, buffer_index, desc.is_written))
 +                    buffer_cache.TagLighting(stage.pgm_hash, vsharp.base_address, size);
                  const u64 offset_aligned = Common::AlignDown(offset, alignment);
                  const u64 adjust = offset - offset_aligned;

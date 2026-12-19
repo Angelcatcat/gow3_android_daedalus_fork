@@ -76,7 +76,7 @@ internal fun ModsScreen() {
             Text(tr("Base 0. Só lê páginas de buffers de qualquer tamanho ligados aos passes selecionados. A iluminação ainda precisa ser validada. Reinicie o jogo após alterar.",
                 "Mode 0 with page reads for buffers of any size bound to selected passes. Lighting is unverified. Restart after changes."), color=colors.textMuted)
             val mask = ini["gow2018_light_mask"]?.toIntOrNull()?.takeIf { it in 0..15 } ?: 3
-            for ((bit, label) in listOf(1 to "HDR A · feaeedc6", 2 to "HDR B · a94de91b",
+            for ((bit, label) in listOf(1 to tr("HDR A · saída de 16 bytes","HDR A · 16-byte output"), 2 to tr("HDR B · buffers do modo 3","HDR B · mode 3 buffers"),
                 4 to tr("Composição HDR","HDR composition"), 8 to tr("Luz da cena","Scene lighting"))) {
                 Toggle(label, (mask and bit) != 0) { on ->
                     val updated = if (on) mask or bit else mask and bit.inv()

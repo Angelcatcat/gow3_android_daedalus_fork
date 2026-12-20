@@ -99,7 +99,7 @@ if [ "$(setting gow2018_test_pipe)" = 0 ]; then export GOW3_DRAW_PIPE=0; fi
 [ -r "$runtime/parallel/libgow3gpu.so" ] || { echo 'Missing graphics runtime' >&2; exit 2; }
 export LD_LIBRARY_PATH="$runtime/parallel:$LD_LIBRARY_PATH"
 echo "GOW2018 readback: mode=$GOW3_READBACKS linearImages=$GOW3_READBACK_LINEAR asyncFault=$GOW2018_ASYNC_FAULT prefetch=$GOW2018_PREFETCH balanced=$GOW2018_BALANCED lightMask=$GOW2018_LIGHT_MASK hdrPipeline=$GOW2018_HDR_PIPELINE"
-echo "GOW2018 buffers policy: prefetch=$GOW2018_PREFETCH parallel=$GOW3_DRAW_PIPE extraKiB=192 inline=1 renderer=R48"
+echo "GOW2018 buffers policy: prefetch=$GOW2018_PREFETCH parallel=$GOW3_DRAW_PIPE extraKiB=192 inline=1 renderer=R49"
 export GOW2018_FILTER_GEOMETRY=1 GOW3_DEFERRED_READBACK=1 GOW2018_WAIT_SITES=1
 if [ "$(setting gow2018_filter_geometry)" = 0 ]; then export GOW2018_FILTER_GEOMETRY=0; fi
 
@@ -125,10 +125,17 @@ fi
 echo "GOW2018 GPU tracking: timing=$GOW3_GPU_PROFILE materialVrs=$GOW2018_MATERIAL_VRS dma=$GOW3_DIRECT_MEMORY_ACCESS"
 export GOW3_COPY_GPU_BUFFERS=1
 unset GOW2018_SPV_DIR
-rm -f "$files/diagnostics/r48-shaders/include"
+rm -f "$files/diagnostics/r49-shaders/include"
 if [ "${1:-game}" = game ] && [ "$(setting gow2018_spv_export)" = 1 ]; then
-    export GOW2018_SPV_DIR="$files/diagnostics/r48-shaders"
-    mkdir -p "$GOW2018_SPV_DIR" && : > "$GOW2018_SPV_DIR/include"
+    export GOW2018_SPV_DIR="$files/diagnostics/r49-shaders"
+    if mkdir -p "$GOW2018_SPV_DIR"; then
+        rm -f "$GOW2018_SPV_DIR"/*.spv "$GOW2018_SPV_DIR"/window-*.csv "$GOW2018_SPV_DIR"/*.tmp
+        : > "$GOW2018_SPV_DIR/include"
+        export GOW3_GPU_PROFILE=1
+        echo "GOW49 dynamic shader capture enabled, paired GPU timestamps"
+    else
+        unset GOW2018_SPV_DIR
+    fi
 fi
 export GOW2018_CAPTURE_DIR="${GOW2018_CAPTURE_DIR:-$files/diagnostics/logs/gpu-capture}"
 rm -f "$GOW2018_CAPTURE_DIR/request"

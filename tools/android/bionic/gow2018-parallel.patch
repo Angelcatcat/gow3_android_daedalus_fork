@@ -1230,15 +1230,21 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp b/gpu/shad
  bool Rasterizer::PendingWriteOverlaps(VAddr address, u64 size) {
      if (pending_writes.empty() || address >= pending_max || address + size <= pending_min) {
          return false;
-@@ -1402,6 +1412,7 @@
+@@ -1402,6 +1412,13 @@
      const u32 num_instances = regs.num_instances.NumInstances();
      const u32 first_vertex = vertex_offset;
      const u32 first_instance = instance_offset;
 +    const bool need_bind = scheduler.NeedGowBind(handle, square);
++    auto* detail49 = GpuProfiler::Detail();
++    if (detail49) {
++        const auto* frag49=pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
++        const auto& vert49=pipeline->GetStage(Shader::SwStage::Vertex);
++        detail49->Open({frag49 ? frag49->pgm_hash : 0,vert49.pgm_hash,state.num_color_attachments,Gow49::Graphics});
++    }
      scheduler.Record([=, this](vk::CommandBuffer cmdbuf) {
          const auto draw = [&] {
              if (is_indexed) {
-@@ -1411,7 +1422,7 @@
+@@ -1411,7 +1428,7 @@
                  cmdbuf.draw(num_indices, num_instances, first_vertex, first_instance);
              }
          };
@@ -1247,7 +1253,15 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp b/gpu/shad
          predication.BeginDraw(cmdbuf, zpass_query, pred.predicated, predicate_state);
          draw();
          if (square) [[unlikely]] {
-@@ -1564,13 +1575,13 @@
+@@ -1420,6 +1437,7 @@
+         }
+         predication.EndDraw(cmdbuf, zpass_query, pred.predicated, predicate_state);
+     });
++    if (detail49) detail49->Close();
+     if (FrameCapture::Active()) {
+         const auto* ps = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
+         FrameCapture::Draw(vs_info.pgm_hash, ps ? ps->pgm_hash : 0, num_indices, num_instances);
+@@ -1564,13 +1582,13 @@
  
      const auto [buffer, base] =
          buffer_cache.ObtainBuffer(indirect.args, stride * max_count, false);
@@ -1263,15 +1277,22 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp b/gpu/shad
      }
  
      if (needs_barrier) {
-@@ -1607,6 +1618,7 @@
+@@ -1607,6 +1625,14 @@
      const u64 args_offset = base;
      const vk::Buffer counts = count_address != 0 ? count_buffer->Handle() : vk::Buffer{};
      const u64 counts_offset = count_address != 0 ? count_offset : 0;
 +    const bool need_bind = !filtered && scheduler.NeedGowBind(handle, square);
++    auto* detail49 = GpuProfiler::Detail();
++    if (filtered) detail49=nullptr;
++    if (detail49) {
++        const auto* frag49=pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
++        const auto& vert49=pipeline->GetStage(Shader::SwStage::Vertex);
++        detail49->Open({frag49 ? frag49->pgm_hash : 0,vert49.pgm_hash,state.num_color_attachments,Gow49::Indirect});
++    }
      scheduler.Record([=, this](vk::CommandBuffer cmdbuf) {
          predication.BeginDraw(cmdbuf, zpass_query, pred.predicated, predicate_state);
          for (const vk::Pipeline bound : {handle, square}) {
-@@ -1614,7 +1626,7 @@
+@@ -1614,7 +1640,7 @@
              if (!bound) {
                  break;
              }
@@ -1280,7 +1301,15 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp b/gpu/shad
              if (is_indexed) {
                  if (counts) {
                      cmdbuf.drawIndexedIndirectCount(args, args_offset, counts, counts_offset, max_count,
-@@ -1668,7 +1680,20 @@
+@@ -1630,6 +1656,7 @@
+         }
+         predication.EndDraw(cmdbuf, zpass_query, pred.predicated, predicate_state);
+     });
++    if (detail49) detail49->Close();
+     if (probe17.trace) ProbePass(pipeline, true, false);
+     DebugState.IncDrawCall();
+ 
+@@ -1668,7 +1695,20 @@
      const auto& cs = pipeline->GetStage(Shader::SwStage::Compute);
      // After the resource binding: its transfers (image uploads, downloads) mark themselves.
      const auto mark = [&] {
@@ -1302,7 +1331,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp b/gpu/shad
              profiler->Mark(cs.pgm_hash ^ 0xD15Aull, [&] {
                  return fmt::format("dispatch cs {:016x} ({}x{}x{} groups)", cs.pgm_hash,
                                     cs_program.dim_x, cs_program.dim_y, cs_program.dim_z);
-@@ -1690,7 +1715,7 @@
+@@ -1690,7 +1730,7 @@
          runtime.FlushBarriers();
      }
  
@@ -1311,12 +1340,14 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp b/gpu/shad
      mark();
      if (probe17.trace) ProbePass(pipeline, false, true);
      pipeline->BindResources(set_writes, push_data);
-@@ -1701,12 +1726,20 @@
+@@ -1701,12 +1741,23 @@
          FrameCapture::Dispatch(cs.pgm_hash, dim_x, dim_y, dim_z);
      }
      const auto predicate_state = predication.CapturePredicate();
 +    const bool bind_compute = scheduler.NeedGowCompute(handle,
 +        cs.pgm_hash == 0x3961879c && bound_images.empty() && !probe17.trace && !FrameCapture::Active());
++    auto* detail49 = GpuProfiler::Detail();
++    if (detail49) detail49->Open({cs.pgm_hash,0,0,Gow49::Compute});
      scheduler.Record([=, this](vk::CommandBuffer cmdbuf) {
 -        cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, handle);
 +        if (bind_compute) cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, handle);
@@ -1324,6 +1355,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp b/gpu/shad
          cmdbuf.dispatch(dim_x, dim_y, dim_z);
          predication.EndDraw(cmdbuf, std::nullopt, pred.predicated, predicate_state);
      });
++    if (detail49) detail49->Close();
 +    if (cs.pgm_hash == 0x3961879c) {
 +        if (auto* p = GpuProfiler::Get(); p && p->Sampling())
 +            p->Mark(0x45000000dd000000ull + p->FillIndex(), [p] {
@@ -1333,7 +1365,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp b/gpu/shad
      if (probe17.trace) ProbePass(pipeline, false, false);
      DebugState.IncDispatch();
  
-@@ -1744,7 +1777,7 @@
+@@ -1744,7 +1795,7 @@
      }
  
      const auto [buffer, base] = buffer_cache.ObtainBuffer(address + offset, size, false);
@@ -1342,7 +1374,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp b/gpu/shad
  
      if (needs_barrier) {
          runtime.FlushBarriers();
-@@ -1752,6 +1785,12 @@
+@@ -1752,18 +1803,30 @@
  
      scheduler.EndRendering();
      if (probe17.trace) ProbePass(pipeline, true, true);
@@ -1355,17 +1387,25 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp b/gpu/shad
      pipeline->BindResources(set_writes, push_data);
  
      const vk::Pipeline handle = pipeline->Handle();
-@@ -1764,6 +1803,9 @@
+     const vk::Buffer args = buffer->Handle();
+     const u64 args_offset = base;
+     const auto predicate_state = predication.CapturePredicate();
++    auto* detail49 = GpuProfiler::Detail();
++    if (detail49) detail49->Open({pipeline->GetStage(Shader::SwStage::Compute).pgm_hash,0,0,Gow49::ComputeIndirect});
+     scheduler.Record([=, this](vk::CommandBuffer cmdbuf) {
+         cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, handle);
+         predication.BeginDraw(cmdbuf, std::nullopt, pred.predicated, predicate_state);
          cmdbuf.dispatchIndirect(args, args_offset);
          predication.EndDraw(cmdbuf, std::nullopt, pred.predicated, predicate_state);
      });
++    if (detail49) detail49->Close();
 +    if (auto* p = GpuProfiler::Get(); p && p->Sampling()) {
 +        p->Mark(0x47000000cc000000ull, [] { return std::string{"after indirect (sync/other)"}; });
 +    }
      if (probe17.trace) ProbePass(pipeline, true, false);
      DebugState.IncDispatch();
  
-@@ -1793,6 +1835,7 @@
+@@ -1793,6 +1856,7 @@
      texture_cache.ProcessDownloadImages();
      texture_cache.RunGarbageCollector();
      buffer_cache.RecordEarlyReadbacks();
@@ -1373,7 +1413,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp b/gpu/shad
      runtime.TickFrame();
  }
  
-@@ -2195,7 +2238,7 @@
+@@ -2195,7 +2259,7 @@
          const u64 size = memory->ClampRangeSize(range.base_address, range.GetSize());
          std::tie(range.buffer, range.offset) =
              buffer_cache.ObtainBuffer(range.base_address, size, false);
@@ -1382,7 +1422,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp b/gpu/shad
      }
  
      // Bind vertex buffers
-@@ -2233,6 +2276,7 @@
+@@ -2233,6 +2297,7 @@
  }
  
  void Rasterizer::EmitIndexBuffer() {
@@ -1390,7 +1430,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp b/gpu/shad
      scheduler.Record([handle = index_bind.handle, offset = index_bind.offset,
                        type = index_bind.type](vk::CommandBuffer cmdbuf) {
          cmdbuf.bindIndexBuffer(handle, offset, type);
-@@ -2253,7 +2297,7 @@
+@@ -2253,7 +2318,7 @@
      const u32 index_buffer_size = regs.num_indices * index_size;
      const auto [buffer, offset] =
          buffer_cache.ObtainBuffer(index_address, index_buffer_size, false);
@@ -1399,7 +1439,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp b/gpu/shad
      index_bind = {buffer->Handle(), offset, index_type};
  }
  
-@@ -2457,7 +2501,7 @@
+@@ -2457,7 +2522,7 @@
              if (desc.buffer_type == Shader::BufferType::GdsBuffer) {
                  const auto* gds_buf = buffer_cache.GetGdsBuffer();
                  buffer_infos.emplace_back(gds_buf->Handle(), 0, gds_buf->SizeBytes());
@@ -1408,7 +1448,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp b/gpu/shad
              } else if (desc.buffer_type == Shader::BufferType::Flatbuf) {
                  auto& vk_buffer = buffer_cache.GetStreamBuffer();
                  const u32 ubo_size = stage.FlatUserData().size() * sizeof(u32);
-@@ -2552,8 +2596,21 @@
+@@ -2552,8 +2617,21 @@
                      LOG_DEBUG(Render, "Clamped size from {} to {} for stage {:#x}",
                                requested, size, stage.pgm_hash);
                  }
@@ -1430,7 +1470,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp b/gpu/shad
                  const u64 offset_aligned = Common::AlignDown(offset, alignment);
                  const u64 adjust = offset - offset_aligned;
                  if (adjust % 4 != 0) {
-@@ -2567,7 +2624,7 @@
+@@ -2567,7 +2645,7 @@
                      // Raw storage-buffer writes can also make an aliased cached image stale.
                      texture_cache.InvalidateMemoryFromGPU(vsharp.base_address, size);
                  }
@@ -1439,7 +1479,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp b/gpu/shad
              }
          }
  
-@@ -4067,7 +4124,10 @@
+@@ -4067,7 +4145,10 @@
  
  void Rasterizer::MarkPass(const GraphicsPipeline* pipeline, const RenderState& state) {
      auto* profiler = GpuProfiler::Get();
@@ -1618,7 +1658,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.cpp b/gpu/sh
  }
  
  GpuProfiler::GpuProfiler(const Instance& instance, Scheduler& scheduler_)
-@@ -23,7 +34,12 @@
+@@ -23,13 +34,37 @@
          .queryType = vk::QueryType::eTimestamp,
          .queryCount = NumSlices * SliceQueries,
      };
@@ -1632,42 +1672,101 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.cpp b/gpu/sh
      device.resetQueryPool(*pool, 0, NumSlices * SliceQueries);
      period_ns = instance.GetPhysicalDevice().getProperties().limits.timestampPeriod;
      for (auto& k : keys) {
-@@ -48,6 +64,8 @@
+         k.reserve(SliceQueries);
+     }
+     std::printf("GPU profile: on (timestamp period %.2f ns)\n", period_ns);
++}
++
++// Separate frames for paired queries. Never break or restart a render pass here.
++void GpuProfiler::StampDetail() {
++    const u32 q=slice*SliceQueries+used[slice]++;
++    scheduler.Record([pool=*pool,q](vk::CommandBuffer cmd) {
++        cmd.writeTimestamp2(vk::PipelineStageFlagBits2::eAllCommands,pool,q);
++    });
++}
++void GpuProfiler::Open(Gow49::Work w) {
++    if (used[slice]+2>SliceQueries) {truncated[slice]=true;return;}
++    work[slice].push_back(w);
++    active_pair=true;
++    StampDetail();
++}
++void GpuProfiler::Close() {
++    if (!active_pair) return;
++    StampDetail();
++    active_pair=false;
+ }
+ 
+ void GpuProfiler::WriteTimestamp(u64 key) {
+@@ -48,6 +83,14 @@
  }
  
  void GpuProfiler::BeginFrame() {
 +    // Sample every 23rd frame. Do not reset a slice until its submission retires.
 +    const bool sample = (++frame_counter % 23) == 1;
++    const bool want_detail=capture && frame_counter%23==12;
++    if (detail && used[slice]) {
++        pending[slice]=true;
++        ticks[slice]=scheduler.CurrentTick();
++    }
++    detail=false;
      // Close the frame: one more timestamp without a label.
      if (!paused && used[slice] > 0 && used[slice] < SliceQueries) {
          scheduler.EndRendering();
-@@ -62,11 +80,16 @@
+@@ -62,11 +105,17 @@
      // buffer is not even submitted), its queries can be neither read nor reset: skip this
      // frame's timestamps instead of waiting, which deadlocked during video playback.
      const u32 next = (slice + 1) % NumSlices;
 -    paused = pending[next] && !scheduler.IsFree(ticks[next]);
+-    if (paused) {
 +    const bool in_flight = pending[next] && !scheduler.IsFree(ticks[next]);
-+    if (sample && in_flight) ++skipped;
++    if ((sample || want_detail) && in_flight) ++skipped;
++    detail=want_detail && !in_flight;
 +    paused = !sample || in_flight;
-     if (paused) {
++    if (paused && !detail) {
          Print();
          return;
      }
 +    current = 0;
 +    fill_index = 0;
-+    ++sampled_frames;
++    if (!detail) ++sampled_frames;
      slice = next;
      if (pending[slice]) {
          Collect(slice);
-@@ -82,6 +105,7 @@
+@@ -76,22 +125,41 @@
+     }
+     used[slice] = 0;
+     keys[slice].clear();
++    work[slice].clear();
++    detail_frame[slice]=detail ? frame_counter : 0;
++    truncated[slice]=active_pair=false;
+     pending[slice] = false;
+     Print();
+ }
  
  void GpuProfiler::Collect(u32 which) {
      const u32 count = used[which];
-+    if (count >= SliceQueries) { ++overflow; return; }
++    if (detail_frame[which] && (truncated[which] || count!=work[which].size()*2)) {
++        ++report.discarded;
++        std::fprintf(stderr,"GOW49 incomplete detail frame=%u queries=%u\n",detail_frame[which],count);
++        return;
++    }
++    if (!detail_frame[which] && count >= SliceQueries) { ++overflow; return; }
      std::vector<u64> stamps(count);
      // BeginFrame only collects a slice the GPU has finished, so the results are there.
      const auto result = device.getQueryPoolResults(
-@@ -91,7 +115,7 @@
+         *pool, which * SliceQueries, count, count * sizeof(u64), stamps.data(), sizeof(u64),
+         vk::QueryResultFlagBits::e64);
+     if (result != vk::Result::eSuccess) {
++        if (detail_frame[which]) ++report.discarded;
++        return;
++    }
++    if (detail_frame[which]) {
++        if (!report.frames++) report.first=detail_frame[which];
++        report.last=detail_frame[which];
++        for (u32 j=0;j<count;j+=2) {
++            const auto dt=(stamps[j+1]-stamps[j]) & timestamp_mask;
++            report.rows[work[which][j/2]].Add(double(dt)*period_ns/1e6);
++        }
          return;
      }
      for (u32 i = 0; i + 1 < count; ++i) {
@@ -1676,7 +1775,14 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.cpp b/gpu/sh
          auto& total = totals[keys[which][i]];
          total.ms += ms;
          ++total.segments;
-@@ -111,13 +135,53 @@
+@@ -105,19 +173,60 @@
+         return;
+     }
+     window = now;
++    if (capture) report.Flush();
+     std::vector<std::pair<u64, Total>> sorted(totals.begin(), totals.end());
+     std::ranges::sort(sorted, [](const auto& a, const auto& b) { return a.second.ms > b.second.ms; });
+     double sum = 0;
      for (const auto& [key, total] : sorted) {
          sum += total.ms;
      }
@@ -1736,10 +1842,23 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.cpp b/gpu/sh
 diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.h b/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.h
 --- a/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.h
 +++ b/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.h
-@@ -29,9 +29,33 @@
+@@ -6,6 +6,7 @@
+ 
+ #pragma once
+ 
++#include "gow49_capture.h"
+ #include <array>
+ #include <chrono>
+ #include <cstdio>
+@@ -29,9 +30,38 @@
      }
      static void Init(const Instance& instance, Scheduler& scheduler);
  
++    static GpuProfiler* Detail() {
++        return instance_ptr && instance_ptr->detail ? instance_ptr : nullptr;
++    }
++    void Open(Gow49::Work work);
++    void Close();
 +    void NoteSubmit(double recording, double copies, double throttle, double submit) {
 +        ++submits;
 +        recorder_us += recording;
@@ -1770,7 +1889,23 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.h b/gpu/shad
          if (!described.contains(key)) {
              described.emplace(key, describe());
          }
-@@ -74,7 +98,16 @@
+@@ -62,7 +92,14 @@
+     void Print();
+ 
+     static constexpr u32 NumSlices = 4;
+-    static constexpr u32 SliceQueries = 4096;
++    static constexpr u32 SliceQueries = 8192;
++    bool detail=false, active_pair=false;
++    const bool capture=Gow49::Directory()!=nullptr;
++    std::array<std::vector<Gow49::Work>,NumSlices> work;
++    std::array<u32,NumSlices> detail_frame{};
++    std::array<bool,NumSlices> truncated{};
++    Gow49::Report report;
++    void StampDetail();
+     static inline GpuProfiler* instance_ptr = nullptr;
+ 
+     vk::Device device;
+@@ -74,7 +111,16 @@
      std::array<u32, NumSlices> used{};
      std::array<bool, NumSlices> pending{};
      std::array<u64, NumSlices> ticks{}; ///< scheduler tick of each pending slice's last timestamp
@@ -1950,15 +2085,16 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.cpp b/g
 diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
 --- a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
 +++ b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
-@@ -29,6 +29,7 @@
+@@ -29,6 +29,8 @@
  #include "video_core/renderer_vulkan/vk_instance.h"
  #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
  #include "video_core/renderer_vulkan/vk_shader_util.h"
 +#include "gow47_spv.h"
++#include "gow49_capture.h"
  #include "video_core/renderer_vulkan/vk_warmup_inbox.h"
  
  namespace Serialization {
-@@ -638,6 +639,11 @@
+@@ -638,6 +640,11 @@
      u32 binary_version{};
      meta.Read(binary_version);
      if (binary_version != Serialization::GowShaderVersion()) {
@@ -1970,7 +2106,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cp
          return false;
      }
  
-@@ -761,6 +767,10 @@
+@@ -761,6 +768,10 @@
  }
  
  bool PipelineCache::LoadGraphicsPipeline(Serialization::Archive& ar) {
@@ -1981,7 +2117,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cp
      sel.graphics_key.Deserialize(ar);
  
      GraphicsPipeline::SerializationSupport sdata{};
-@@ -822,6 +832,21 @@
+@@ -822,6 +833,21 @@
          return false;
      }
  
@@ -2003,19 +2139,21 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cp
      std::vector<u32> spv{};
      Storage::DataBase::Instance().Load(Storage::BlobType::ShaderBinary,
                                         fmt::format("{:#018x}_{}", program->info.pgm_hash, perm_idx),
-@@ -830,6 +855,7 @@
+@@ -830,6 +856,8 @@
          return false;
      }
  
 +    Gow47::Prepare(spv, program->info.pgm_hash, perm_idx);
++    Gow49::Remember(program->info.pgm_hash, perm_idx, spv);
      // Permutation hash depends on shader variation index. To prevent collisions, we need insert it
      // at the exact position rather than append
  
-@@ -1147,6 +1173,7 @@
+@@ -1147,6 +1175,8 @@
                              spv);
                      if (!spv.empty()) {
                          const auto module_started = std::chrono::steady_clock::now();
 +                        Gow47::Prepare(spv, stage->program->info.pgm_hash, stage->perm_idx);
++                        Gow49::Remember(stage->program->info.pgm_hash, stage->perm_idx, spv);
                          stage->module = CompileSPV(spv, stage->device);
                          module_time = ElapsedNs(module_started);
                          warm.module_ns += module_time;
@@ -2212,7 +2350,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/gow47_spv.h b/gpu/shadps4/vi
 new file mode 100644
 --- /dev/null
 +++ b/gpu/shadps4/video_core/renderer_vulkan/gow47_spv.h
-@@ -0,0 +1,194 @@
+@@ -0,0 +1,181 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +#pragma once
 +#include <array>
@@ -2385,19 +2523,6 @@ new file mode 100644
 +inline void Prepare(std::vector<Word>& code, uint64_t hash, size_t permutation) {
 +    auto index=Target(hash);
 +    if (index==targets.size() || code.empty()) return;
-+    static const char* dir=std::getenv("GOW2018_SPV_DIR");
-+    if (dir && *dir && permutation<4 && code.size()<=262144) {
-+        static std::mutex lock;
-+        std::lock_guard guard{lock};
-+        char file[1024];
-+        int len=std::snprintf(file,sizeof(file),"%s/%08x-%zu.spv",dir,targets[index],permutation);
-+        if (len>0 && size_t(len)<sizeof(file)) {
-+            if (auto* fp=std::fopen(file,"wb")) {
-+                std::fwrite(code.data(),sizeof(Word),code.size(),fp);
-+                std::fclose(fp);
-+            }
-+        }
-+    }
 +    const size_t words=code.size();
 +    unsigned swaps=index>=6 ? Quad(code) : 0;
 +    unsigned count=swaps ? 0 : Fold(code);
@@ -2410,44 +2535,204 @@ new file mode 100644
 diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.cpp
 --- a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.cpp
 +++ b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.cpp
-@@ -37,6 +37,7 @@
+@@ -37,6 +37,8 @@
  #include "video_core/renderer_vulkan/vk_pipeline_serialization.h"
  #include "video_core/renderer_vulkan/vk_scheduler.h"
  #include "video_core/renderer_vulkan/vk_shader_util.h"
 +#include "gow47_spv.h"
++#include "gow49_capture.h"
  
  namespace Vulkan {
  
-@@ -657,8 +658,15 @@
+@@ -657,8 +659,18 @@
          DumpShader(spv, build->info.pgm_hash, build->info.hw_stage, build->permutation, "spv");
          auto patch = GetShaderPatch(build->info.pgm_hash, build->info.hw_stage,
                                      build->permutation, "spv");
 -        build->module = CompileSPV(patch && EmulatorSettings.IsPatchShaders() ? *patch : spv,
 -                                    instance.GetDevice());
 +        if (patch && EmulatorSettings.IsPatchShaders()) {
++            Gow49::Remember(build->info.pgm_hash, build->permutation, *patch);
 +            build->module = CompileSPV(*patch, instance.GetDevice());
 +        } else if (Gow47::Target(build->info.pgm_hash) < Gow47::targets.size()) {
 +            std::vector<u32> optimized(spv.begin(), spv.end());
 +            Gow47::Prepare(optimized, build->info.pgm_hash, build->permutation);
++            Gow49::Remember(build->info.pgm_hash, build->permutation, optimized);
 +            build->module = CompileSPV(optimized, instance.GetDevice());
 +        } else {
++            Gow49::Remember(build->info.pgm_hash, build->permutation, spv);
 +            build->module = CompileSPV(spv, instance.GetDevice());
 +        }
          build->binary = std::move(spv);
          build->ir.reset();
          compiler_pools.Recycle(std::move(build->pools));
-@@ -1290,7 +1298,13 @@
+@@ -1288,9 +1300,18 @@
+     const bool is_patched = patch && EmulatorSettings.IsPatchShaders();
+     if (is_patched) {
          LOG_INFO(Loader, "Loaded patch for {} shader {:#x}", info.hw_stage, info.pgm_hash);
++        Gow49::Remember(info.pgm_hash, perm_idx, *patch);
          module = CompileSPV(*patch, instance.GetDevice());
      } else {
 -        module = CompileSPV(spv, instance.GetDevice());
 +        if (Gow47::Target(info.pgm_hash) < Gow47::targets.size()) {
 +            std::vector<u32> optimized(spv.begin(), spv.end());
 +            Gow47::Prepare(optimized, info.pgm_hash, perm_idx);
++            Gow49::Remember(info.pgm_hash, perm_idx, optimized);
 +            module = CompileSPV(optimized, instance.GetDevice());
 +        } else {
++            Gow49::Remember(info.pgm_hash, perm_idx, spv);
 +            module = CompileSPV(spv, instance.GetDevice());
 +        }
      }
  
      RegisterShaderBinary(std::move(spv), info.pgm_hash, perm_idx);
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/gow49_capture.h b/gpu/shadps4/video_core/renderer_vulkan/gow49_capture.h
+new file mode 100644
+--- /dev/null
++++ b/gpu/shadps4/video_core/renderer_vulkan/gow49_capture.h
+@@ -0,0 +1,146 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++#pragma once
++#include <algorithm>
++#include <array>
++#include <cstdint>
++#include <cstdlib>
++#include <cstdio>
++#include <map>
++#include <memory>
++#include <mutex>
++#include <set>
++#include <span>
++#include <string>
++#include <vector>
++#include <tuple>
++namespace Vulkan::Gow49 {
++using Id = std::uint64_t;
++using Code = std::vector<std::uint32_t>;
++inline const char* Directory() {
++    static const char* dir = std::getenv("GOW2018_SPV_DIR");
++    return dir && *dir ? dir : nullptr;
++}
++// Keep actual compiler inputs, including cache hits, without touching the storage DB
++// from the render thread. Multiple permutations can share a guest program hash.
++struct Registry {
++    std::mutex mutex;
++    std::map<Id,std::map<size_t,std::shared_ptr<const Code>>> programs;
++    size_t bytes{}, rejected{};
++};
++inline Registry& Cache() { static Registry cache; return cache; }
++inline void Remember(Id hash, size_t perm, std::span<const std::uint32_t> code) {
++    if (!Directory() || !hash || code.size()<5 || code[0]!=0x07230203) return;
++    auto& r = Cache();
++    std::lock_guard guard{r.mutex};
++    const auto found = r.programs.find(hash);
++    if (found!=r.programs.end() && found->second.contains(perm)) return;
++    if (code.size_bytes()>2*1024*1024 || r.bytes+code.size_bytes()>128*1024*1024) {
++        ++r.rejected;
++        return;
++    }
++    r.programs[hash][perm]=std::make_shared<Code>(code.begin(),code.end());
++    r.bytes+=code.size_bytes();
++}
++enum Type : unsigned { Graphics, Indirect, Compute, ComputeIndirect };
++struct Work {
++    Id hash{}, vs{};
++    unsigned colors{}, kind{};
++    bool operator<(const Work& b) const {
++        return std::tie(hash,vs,colors,kind)<std::tie(b.hash,b.vs,b.colors,b.kind);
++    }
++};
++struct Cost {
++    double ms{}, peak{};
++    unsigned calls{}, zeros{};
++    void Add(double value) {
++        ++calls;
++        if (!value) ++zeros;
++        ms+=value;
++        peak=std::max(peak,value);
++    }
++};
++struct Report {
++    std::map<Work,Cost> rows;
++    unsigned frames{}, discarded{}, serial{}, first{}, last{};
++    std::map<std::string,unsigned> written;
++    void Flush() {
++        if (!Directory() || !frames) return;
++        const std::string dir=std::string(Directory())+"/";
++        const unsigned slot=++serial%24;
++        const auto path=dir+"window-"+std::to_string(slot)+".csv";
++        auto* file=std::fopen((path+".tmp").c_str(),"w");
++        if (!file) { std::fprintf(stderr,"GOW49 capture CSV open failed\n"); return; }
++        std::fprintf(file,"window,first_frame,last_frame,samples,discarded,kind,targets,ps_or_cs,vs,calls,zero_ticks,total_ms,ms_per_frame,mean_us,max_us\n");
++        std::array<std::map<Id,Cost>,4> sums;
++        for (auto& [w,c] : rows) {
++            const char* names[]={"draw","draw_indirect","dispatch","dispatch_indirect"};
++            std::fprintf(file,"%u,%u,%u,%u,%u,%s,%u,%016llx,%016llx,%u,%u,%.9f,%.9f,%.6f,%.6f\n",
++                serial,first,last,frames,discarded,names[w.kind],w.colors,
++                (unsigned long long)w.hash,(unsigned long long)w.vs,c.calls,c.zeros,
++                c.ms,c.ms/frames,c.ms*1000/c.calls,c.peak*1000);
++            auto add=[&](unsigned group, Id id) {
++                if (!id) return;
++                auto& t=sums[group][id];
++                t.ms+=c.ms; t.calls+=c.calls; t.zeros+=c.zeros;
++                t.peak=std::max(t.peak,c.peak);
++            };
++            add(w.kind>=Compute ? 2u : w.colors==5 ? 0u : 1u,w.hash);
++            add(3,w.vs);
++        }
++        const bool failed=std::ferror(file);
++        if (std::fclose(file) || failed || std::rename((path+".tmp").c_str(),path.c_str()))
++            std::fprintf(stderr,"GOW49 CSV write failed\n");
++        std::set<Id> selected;
++        for (unsigned i=0;i<sums.size();++i) {
++            std::vector<std::pair<Id,Cost>> order(sums[i].begin(),sums[i].end());
++            std::sort(order.begin(),order.end(),[](const auto& a,const auto& b){return a.second.ms>b.second.ms;});
++            for (size_t j=0;j<std::min<size_t>(order.size(),i==3?8:24);++j) {
++                const auto& [id,c]=order[j];
++                selected.insert(id);
++                if (j<5) std::fprintf(stderr,"GOW49 window=%u group=%u hash=%016llx msPerFrame=%.5f calls=%u zero=%u\n",
++                    serial,i,(unsigned long long)id,c.ms/frames,c.calls,c.zeros);
++            }
++            std::sort(order.begin(),order.end(),[](const auto& a,const auto& b){
++                return a.second.ms/a.second.calls>b.second.ms/b.second.calls;});
++            for (size_t j=0;j<std::min<size_t>(order.size(),6);++j) selected.insert(order[j].first);
++        }
++        unsigned missing=0,errors=0;
++        auto& r=Cache();
++        for (Id hash : selected) {
++            std::map<size_t,std::shared_ptr<const Code>> variants;
++            {
++                std::lock_guard guard{r.mutex};
++                auto it=r.programs.find(hash);
++                if (it!=r.programs.end()) variants=it->second;
++            }
++            if (variants.empty()) ++missing;
++            for (auto& [perm,code] : variants) {
++                char name[80];
++                std::snprintf(name,sizeof(name),"%016llx-%zu.spv",(unsigned long long)hash,perm);
++                const auto dst=dir+name;
++                auto existing=written.find(dst);
++                if (existing!=written.end()) {existing->second=serial;continue;}
++                auto* out=std::fopen((dst+".tmp").c_str(),"wb");
++                if (!out) {++errors;continue;}
++                const bool ok=std::fwrite(code->data(),4,code->size(),out)==code->size();
++                if (std::fclose(out) || !ok || std::rename((dst+".tmp").c_str(),dst.c_str())) {
++                    ++errors; continue;
++                }
++                written[dst]=serial;
++            }
++        }
++        // Keep the most recent two minutes. CSV rows retain all measured IDs.
++        for (auto it=written.begin();it!=written.end();) {
++            if (it->second+24<=serial) {
++                std::remove(it->first.c_str());
++                it=written.erase(it);
++            } else ++it;
++        }
++        std::lock_guard guard{r.mutex};
++        std::fprintf(stderr,"GOW49 capture window=%u frames=%u-%u samples=%u dropped=%u rows=%zu selected=%zu missing=%u rejected=%zu files=%zu errors=%u\n",
++                     serial,first,last,frames,discarded,rows.size(),selected.size(),missing,
++                     r.rejected,written.size(),errors);
++        rows.clear(); frames=discarded=0;
++    }
++};
++}

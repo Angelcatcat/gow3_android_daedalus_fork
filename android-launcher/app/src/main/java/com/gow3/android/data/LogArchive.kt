@@ -60,7 +60,7 @@ internal object LogArchive {
                 line.startsWith("Host fault") || line.startsWith("Guest fault") || line.startsWith("STOP:") -> lastStage = "runtime fault or stop"
             }
             when {
-                line.startsWith("GOW48 ") || line.startsWith("GOW47 ") || line.startsWith("GOW2018 effects:") || line.startsWith("GOW2018 DMA:") || line.startsWith("GOW2018 GPU: dynamic constants=") || line.startsWith("GOW2018 profile:") -> {
+                line.startsWith("GOW49 ") || line.startsWith("GOW48 ") || line.startsWith("GOW47 ") || line.startsWith("GOW2018 effects:") || line.startsWith("GOW2018 DMA:") || line.startsWith("GOW2018 GPU: dynamic constants=") || line.startsWith("GOW2018 profile:") -> {
                     seen = true
                     header.add(line.take(300))
                 }
@@ -127,12 +127,12 @@ internal object LogArchive {
                 zip.write(inventory.joinToString("\n").toByteArray())
                 zip.closeEntry()
             }
-            val shaders = File(root, "r48-shaders")
+            val shaders = File(root, "r49-shaders")
             if (File(shaders, "include").isFile) {
-                val selected = Regex("[a-f0-9]{8}-[0-3][.]spv")
-                shaders.listFiles()?.filter { it.isFile && it.name.matches(selected) && it.length() in 20L..1048576L }
-                    ?.take(48)?.forEach { shader ->
-                        zip.putNextEntry(ZipEntry("logs/shaders-r48/${shader.name}"))
+                val selected = Regex("([a-f0-9]{16}-[0-9]{1,20}[.]spv|window-[0-9]{1,2}[.]csv)")
+                shaders.listFiles()?.filter { it.isFile && it.name.matches(selected) && it.length() in 1L..8388608L }
+                    ?.forEach { shader ->
+                        zip.putNextEntry(ZipEntry("logs/shaders-r49/${shader.name}"))
                         shader.inputStream().use { it.copyTo(zip) }
                         zip.closeEntry()
                     }

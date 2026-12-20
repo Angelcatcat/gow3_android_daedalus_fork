@@ -47,7 +47,7 @@ int main(){
         section = src[src.index("unset GOW2018_SPV_DIR"):src.index("export GOW2018_CAPTURE_DIR=")]
         script = 'set -eu\nsetting() { echo "$pref"; }\n' + section
         with tempfile.TemporaryDirectory() as d:
-            marker = pathlib.Path(d) / "diagnostics/r48-shaders/include"
+            marker = pathlib.Path(d) / "diagnostics/r49-shaders/include"
             for mode,pref in [("game",""),("game","1"),("game","0"),("game","1"),("vulkan","1")]:
                 subprocess.run(["sh","-c",script,"test",mode],check=True,env={"files":d,"pref":pref})
                 self.assertEqual(marker.exists(),mode=="game" and pref=="1")

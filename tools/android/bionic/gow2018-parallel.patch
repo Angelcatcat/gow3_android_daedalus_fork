@@ -2212,7 +2212,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/gow47_spv.h b/gpu/shadps4/vi
 new file mode 100644
 --- /dev/null
 +++ b/gpu/shadps4/video_core/renderer_vulkan/gow47_spv.h
-@@ -0,0 +1,115 @@
+@@ -0,0 +1,194 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +#pragma once
 +#include <array>
@@ -2304,6 +2304,84 @@ new file mode 100644
 +    return folds;
 +}
 +
++// Lower the four quad lookup tables used by the selected fragment shaders.
++// Subgroup ShuffleXor uses the existing Shuffle capability. Select the local
++// value on one side of the pair and the exchanged value on the other side.
++// Keep the exchange unconditional, so participating lanes do not change.
++inline unsigned Quad(std::vector<Word>& code) {
++    if (code.size()<6 || code[0]!=0x07230203 || !code[3] || code[3]>1048576)
++        return 0;
++    constexpr Word Constant=43, Load=61, Or=197, And=199, Shl=196, Extract=203;
++    std::vector<const Word*> defs(code[3]);
++    Word type=0, boolean=0, laneVar=0, zero=0, next=code[3];
++    bool fragment=false, shuffle=false;
++    auto get=[&](Word id, Word op)->const Word* {
++        const Word* p=id<defs.size()?defs[id]:nullptr;
++        return p && (p[0]&65535)==op ? p : nullptr;
++    };
++    auto is=[&](Word id, Word value) {
++        auto* p=get(id,Constant);
++        return p && p[3]==value;
++    };
++    std::vector<Word> out(code.begin(),code.begin()+5);
++    out.reserve(code.size());
++    unsigned changed=0;
++    for (size_t i=5;i<code.size();) {
++        const Word* p=code.data()+i;
++        Word n=p[0]>>16, op=p[0]&65535;
++        if (!n || n>code.size()-i) return 0;
++        i+=n;
++        if (op==17 && n==2 && p[1]==65) shuffle=true;
++        if (op==15) {
++            if (n<4 || p[1]!=4 || fragment) return 0;
++            fragment=true;
++        }
++        if (op==71 && n==4 && p[2]==11 && p[3]==41) laneVar=p[1];
++        if (op==20 && n==2) boolean=p[1];
++        if (op==21 && n==4 && p[2]==32 && !p[3]) type=p[1];
++        if (type && ((n==4 && (op==Load || op==Constant)) ||
++            (n==5 && (op==And || op==Or || op==Shl)) || (n==6 && op==Extract))
++            && p[1]==type && p[2] && p[2]<defs.size()) {
++            defs[p[2]]=p;
++            if (op==Constant && !p[3] && !zero) zero=p[2];
++        }
++        if (op!=345) {
++            out.insert(out.end(),p,p+n);
++            continue;
++        }
++        if (n!=6 || !fragment || !shuffle || !type || !boolean || !zero ||
++            !laneVar || p[1]!=type || !is(p[3],3) || next>1048573) return 0;
++        // (lane & ~3) | extract(table, (lane & 3) << 1, 2)
++        auto* index=get(p[5],Or);
++        if (!index) return 0;
++        auto* high=get(index[3],And);
++        auto* low=get(index[4],Extract);
++        if (!high || !low || !is(high[4],~3u) || !is(low[5],2)) return 0;
++        auto* table=get(low[3],Constant);
++        auto* shift=get(low[4],Shl);
++        auto* lane=get(high[3],Load);
++        if (!table || !shift || !is(shift[4],1) || !lane || lane[3]!=laneVar) return 0;
++        auto* base=get(shift[3],And);
++        if (!base || base[3]!=high[3] || !is(base[4],3)) return 0;
++        Word mask=table[3];
++        if (mask!=0xf5 && mask!=0xa0 && mask!=0xee && mask!=0x44) return 0;
++        Word bit=(mask==0xf5 || mask==0xa0)?shift[4]:low[5];
++        Word side=(mask==0xf5 || mask==0xee)?bit:zero;
++        out.insert(out.end(),{
++            (5u<<16)|And,type,next,high[3],bit,
++            (5u<<16)|170,boolean,next+1,next,side,
++            (6u<<16)|346,type,next+2,p[3],p[4],bit,
++            (6u<<16)|169,type,p[2],next+1,p[4],next+2});
++        next+=3;
++        ++changed;
++    }
++    if (changed) {
++        out[3]=next;
++        code.swap(out);
++    }
++    return changed;
++}
++
 +inline void Prepare(std::vector<Word>& code, uint64_t hash, size_t permutation) {
 +    auto index=Target(hash);
 +    if (index==targets.size() || code.empty()) return;
@@ -2321,11 +2399,12 @@ new file mode 100644
 +        }
 +    }
 +    const size_t words=code.size();
-+    unsigned count=Fold(code);
++    unsigned swaps=index>=6 ? Quad(code) : 0;
++    unsigned count=swaps ? 0 : Fold(code);
 +    static std::atomic<unsigned> reports[targets.size()]{};
 +    if (reports[index].fetch_add(1,std::memory_order_relaxed)<4)
-+        std::fprintf(stderr,"GOW47 SPV hash=%08x permutation=%zu words=%zu->%zu extracts=%u\n",
-+                     targets[index],permutation,words,code.size(),count);
++        std::fprintf(stderr,"GOW48 SPV hash=%08x permutation=%zu words=%zu->%zu extracts=%u quad=%u\n",
++                     targets[index],permutation,words,code.size(),count,swaps);
 +}
 +} // namespace Vulkan::Gow47
 diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.cpp

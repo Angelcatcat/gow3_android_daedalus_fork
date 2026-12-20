@@ -1631,7 +1631,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.cpp b/gpu/sh
      // Close the frame: one more timestamp without a label.
      if (!paused && used[slice] > 0 && used[slice] < SliceQueries) {
          scheduler.EndRendering();
-@@ -62,11 +80,15 @@
+@@ -62,11 +80,16 @@
      // buffer is not even submitted), its queries can be neither read nor reset: skip this
      // frame's timestamps instead of waiting, which deadlocked during video playback.
      const u32 next = (slice + 1) % NumSlices;
@@ -1643,12 +1643,13 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.cpp b/gpu/sh
          Print();
          return;
      }
++    current = 0;
 +    fill_index = 0;
 +    ++sampled_frames;
      slice = next;
      if (pending[slice]) {
          Collect(slice);
-@@ -82,6 +104,7 @@
+@@ -82,6 +105,7 @@
  
  void GpuProfiler::Collect(u32 which) {
      const u32 count = used[which];
@@ -1656,7 +1657,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.cpp b/gpu/sh
      std::vector<u64> stamps(count);
      // BeginFrame only collects a slice the GPU has finished, so the results are there.
      const auto result = device.getQueryPoolResults(
-@@ -91,7 +114,7 @@
+@@ -91,7 +115,7 @@
          return;
      }
      for (u32 i = 0; i + 1 < count; ++i) {
@@ -1665,7 +1666,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.cpp b/gpu/sh
          auto& total = totals[keys[which][i]];
          total.ms += ms;
          ++total.segments;
-@@ -111,13 +134,51 @@
+@@ -111,13 +135,51 @@
      for (const auto& [key, total] : sorted) {
          sum += total.ms;
      }

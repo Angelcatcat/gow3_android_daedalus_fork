@@ -51,3 +51,16 @@ done
                     game = int(action == "game")
                     expected = [0, 0, 0, pipe, 0, 0, 0, b, 0, b, b, b, 1-b, 1-b, 0, game*profile, 0]
                     self.assertEqual(result, [str(variant), *map(str, expected)], case)
+
+    def test_turnip_depth_preference(self):
+        root = pathlib.Path(__file__).resolve().parents[1]
+        source = (root / "tools/android/bionic/run-bionic.sh").read_text()
+        section = source[source.index('if [ "$use_tu" = 1 ] && [ "$(setting gow2018_depth_fix)'):
+                         source.index('echo "GOW2018 profile:')]
+        script = 'set -eu\nuse_tu=$1\nsetting() { echo "$pref"; }\n' + section + 'printf "%s" "$TU_DEBUG"'
+        for tu, pref, flags in itertools.product(("0","1"), ("","0","1"), ("","perf","perf,nolrz")):
+            actual = subprocess.check_output(["sh", "-c", script, "test", tu],
+                                             env={"pref":pref,"TU_DEBUG":flags}, text=True)
+            if tu == pref == "1" and "nolrz" not in flags.split(","):
+                flags = (flags + "," if flags else "") + "nolrz"
+            self.assertEqual(actual, flags)

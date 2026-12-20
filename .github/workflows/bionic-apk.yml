@@ -125,7 +125,8 @@ jobs:
           else
             bash tools/android/bionic/build_apk.sh --package-only
           fi
-          "$ANDROID_HOME/build-tools/$GOW3_BUILD_TOOLS/apksigner" verify --print-certs out/release/GOW2018-Android-*.apk
+          "$ANDROID_HOME/build-tools/$GOW3_BUILD_TOOLS/apksigner" verify --print-certs out/release/GOW2018-Android-*.apk | tee "$RUNNER_TEMP/gow-cert.txt"
+          grep -Fq "Signer #1 certificate SHA-256 digest: 4280db3f354bb6e1c3554d6060e192c50f0b50276222cb3011178fab13dc0f45" "$RUNNER_TEMP/gow-cert.txt"
       - uses: actions/upload-artifact@v4
         with:
           name: GOW2018-Bionic-arm64

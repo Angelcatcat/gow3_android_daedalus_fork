@@ -1,5 +1,7 @@
 name: GOW 2018 Android ARM64
 
+run-name: "GOW 2018 ARM64 · ${{ github.event.head_commit.message }}"
+
 on:
   push:
     branches: [gow2018-android]

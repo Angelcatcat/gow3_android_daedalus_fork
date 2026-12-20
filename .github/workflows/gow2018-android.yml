@@ -1,0 +1,14 @@
+name: GOW 2018 Android ARM64
+
+on:
+  push:
+    branches: [gow2018-android]
+    paths-ignore: [".github/workflows/gow2018-presets.yml"]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  android:
+    uses: ./.github/workflows/bionic-apk.yml

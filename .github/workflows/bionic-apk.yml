@@ -45,6 +45,14 @@ jobs:
           fi
           python -m pip install unicorn==2.1.4
           PYTHONPATH=tests python -m unittest -v test_android_bachata_optimizations.BachataOptimizationTests.test_native_srt_instructions test_android_bachata_optimizations.BachataOptimizationTests.test_native_fault_falls_back_and_keeps_cache_layout
+          validator=$(find "$ANDROID_HOME/ndk" -type f -name spirv-val -print -quit)
+          if [[ -n "$validator" ]]; then
+            export PATH="$(dirname "$validator"):$PATH"
+          elif ! command -v spirv-val >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y spirv-tools
+          fi
+          spirv-val --version
           python -m unittest discover -s tests -p 'test_gow2018*.py'
           g++ -std=c++20 -pthread tests/test_fiber_bionic.cpp -o "$RUNNER_TEMP/fiber"
           "$RUNNER_TEMP/fiber"

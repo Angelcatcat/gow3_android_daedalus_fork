@@ -76,6 +76,11 @@ internal fun ModsScreen() {
         }
         Text(tr("Amostra um quadro a cada 23. O resultado aparece nos logs. Reinicie o jogo após alterar.",
             "Samples one frame in 23. Results appear in the logs. Restart the game after changes."),color=colors.textMuted)
+        Toggle(tr("Incluir shaders no diagnóstico", "Include shaders in diagnostics"),ini["gow2018_spv_export"] == "1") {
+            save(mapOf("gow2018_spv_export" to if(it) "1" else "0"))
+        }
+        Text(tr("Salva localmente até 12 shaders selecionados e suas variantes no ZIP de logs. Reinicie o jogo para aplicar.",
+            "Saves up to 12 selected shaders and their variants locally in the log ZIP. Restart to apply."),color=colors.textMuted)
         Toggle(tr("Preparação paralela de desenhos", "Parallel draw preparation"), ini["gow2018_test_pipe"] != "0") {
             save(mapOf("gow2018_test_pipe" to if(it) "1" else "0"))
         }

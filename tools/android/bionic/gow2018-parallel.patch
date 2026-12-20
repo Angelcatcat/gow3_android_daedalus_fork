@@ -1355,7 +1355,17 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp b/gpu/shad
      pipeline->BindResources(set_writes, push_data);
  
      const vk::Pipeline handle = pipeline->Handle();
-@@ -1793,6 +1832,7 @@
+@@ -1764,6 +1803,9 @@
+         cmdbuf.dispatchIndirect(args, args_offset);
+         predication.EndDraw(cmdbuf, std::nullopt, pred.predicated, predicate_state);
+     });
++    if (auto* p = GpuProfiler::Get(); p && p->Sampling()) {
++        p->Mark(0x47000000cc000000ull, [] { return std::string{"after indirect (sync/other)"}; });
++    }
+     if (probe17.trace) ProbePass(pipeline, true, false);
+     DebugState.IncDispatch();
+ 
+@@ -1793,6 +1835,7 @@
      texture_cache.ProcessDownloadImages();
      texture_cache.RunGarbageCollector();
      buffer_cache.RecordEarlyReadbacks();
@@ -1363,7 +1373,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp b/gpu/shad
      runtime.TickFrame();
  }
  
-@@ -2195,7 +2235,7 @@
+@@ -2195,7 +2238,7 @@
          const u64 size = memory->ClampRangeSize(range.base_address, range.GetSize());
          std::tie(range.buffer, range.offset) =
              buffer_cache.ObtainBuffer(range.base_address, size, false);
@@ -1372,7 +1382,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp b/gpu/shad
      }
  
      // Bind vertex buffers
-@@ -2233,6 +2273,7 @@
+@@ -2233,6 +2276,7 @@
  }
  
  void Rasterizer::EmitIndexBuffer() {
@@ -1380,7 +1390,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp b/gpu/shad
      scheduler.Record([handle = index_bind.handle, offset = index_bind.offset,
                        type = index_bind.type](vk::CommandBuffer cmdbuf) {
          cmdbuf.bindIndexBuffer(handle, offset, type);
-@@ -2253,7 +2294,7 @@
+@@ -2253,7 +2297,7 @@
      const u32 index_buffer_size = regs.num_indices * index_size;
      const auto [buffer, offset] =
          buffer_cache.ObtainBuffer(index_address, index_buffer_size, false);
@@ -1389,7 +1399,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp b/gpu/shad
      index_bind = {buffer->Handle(), offset, index_type};
  }
  
-@@ -2457,7 +2498,7 @@
+@@ -2457,7 +2501,7 @@
              if (desc.buffer_type == Shader::BufferType::GdsBuffer) {
                  const auto* gds_buf = buffer_cache.GetGdsBuffer();
                  buffer_infos.emplace_back(gds_buf->Handle(), 0, gds_buf->SizeBytes());
@@ -1398,7 +1408,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp b/gpu/shad
              } else if (desc.buffer_type == Shader::BufferType::Flatbuf) {
                  auto& vk_buffer = buffer_cache.GetStreamBuffer();
                  const u32 ubo_size = stage.FlatUserData().size() * sizeof(u32);
-@@ -2552,8 +2593,21 @@
+@@ -2552,8 +2596,21 @@
                      LOG_DEBUG(Render, "Clamped size from {} to {} for stage {:#x}",
                                requested, size, stage.pgm_hash);
                  }
@@ -1420,7 +1430,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp b/gpu/shad
                  const u64 offset_aligned = Common::AlignDown(offset, alignment);
                  const u64 adjust = offset - offset_aligned;
                  if (adjust % 4 != 0) {
-@@ -2567,7 +2621,7 @@
+@@ -2567,7 +2624,7 @@
                      // Raw storage-buffer writes can also make an aliased cached image stale.
                      texture_cache.InvalidateMemoryFromGPU(vsharp.base_address, size);
                  }
@@ -1429,7 +1439,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp b/gpu/shad
              }
          }
  
-@@ -4067,7 +4121,10 @@
+@@ -4067,7 +4124,10 @@
  
  void Rasterizer::MarkPass(const GraphicsPipeline* pipeline, const RenderState& state) {
      auto* profiler = GpuProfiler::Get();
@@ -1666,7 +1676,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.cpp b/gpu/sh
          auto& total = totals[keys[which][i]];
          total.ms += ms;
          ++total.segments;
-@@ -111,13 +135,51 @@
+@@ -111,13 +135,53 @@
      for (const auto& [key, total] : sorted) {
          sum += total.ms;
      }
@@ -1694,6 +1704,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.cpp b/gpu/sh
 +    copy_bytes = 0;
 +    sampled_draws = depth_draws = sampled_frames = 0;
 +    material_draws.clear();
++    double indirectTail = 0;
 +    double indirect = 0, copies = 0, images = 0, memory = 0;
 +    double mrt = 0, depth = 0, dispatch = 0, gaps = 0, fill = 0, tail = 0;
 +    for (size_t i = 0; i < sorted.size(); ++i) {
@@ -1703,6 +1714,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.cpp b/gpu/sh
 +        const double ms = total.ms / frames;
 +        const bool focus = label.starts_with("dispatch cs 3961879c #");
 +        if (label.starts_with("dispatch indirect ")) indirect += ms;
++        else if (label.starts_with("after indirect")) indirectTail += ms;
 +        else if (label == "tail396 copy") copies += ms;
 +        else if (label == "tail396 image barrier") images += ms;
 +        else if (label == "tail396 memory barrier") memory += ms;
@@ -1712,12 +1724,12 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.cpp b/gpu/sh
 +        else if (label.starts_with("(between submissions")) gaps += ms;
 +        else if (label.starts_with("pass ") && label.find("[] depth ") != std::string::npos) depth += ms;
 +        else if (label.find("[R8G8B8A8Unorm A2B10G10R10UnormPack32 R8G8B8A8Unorm R16G16B16A16Sfloat R16G16Sfloat ]") != std::string::npos) mrt += ms;
-+        if (i >= 20 && !focus) continue;
++        if (i >= 20 && !focus && !label.starts_with("dispatch indirect ")) continue;
 +        std::fprintf(stderr, "  %6.3f ms/frame %5.1f/frame  %s\n", total.ms / frames,
                      double(total.segments) / frames, described[key].c_str());
      }
-+    std::fprintf(stderr, "GOW46 all intervals ms/frame mrt5=%.3f depthOnly=%.3f cs396=%.3f after396=%.3f indirect=%.3f copy396=%.3f image396=%.3f mem396=%.3f otherCs=%.3f submitGaps=%.3f other=%.3f\n",
-+        mrt, depth, fill, tail, indirect, copies, images, memory, dispatch, gaps, sum/frames-indirect-copies-images-memory-mrt-depth-fill-tail-dispatch-gaps);
++    std::fprintf(stderr, "GOW47 all intervals ms/frame mrt5=%.3f depthOnly=%.3f cs396=%.3f after396=%.3f indirect=%.3f postIndirect=%.3f copy396=%.3f image396=%.3f mem396=%.3f otherCs=%.3f submitGaps=%.3f other=%.3f\n",
++        mrt, depth, fill, tail, indirect, indirectTail, copies, images, memory, dispatch, gaps, sum/frames-indirect-indirectTail-copies-images-memory-mrt-depth-fill-tail-dispatch-gaps);
      totals.clear();
      frames = 0;
  }
@@ -1938,7 +1950,15 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.cpp b/g
 diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
 --- a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
 +++ b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cpp
-@@ -638,6 +638,11 @@
+@@ -29,6 +29,7 @@
+ #include "video_core/renderer_vulkan/vk_instance.h"
+ #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
+ #include "video_core/renderer_vulkan/vk_shader_util.h"
++#include "gow47_spv.h"
+ #include "video_core/renderer_vulkan/vk_warmup_inbox.h"
+ 
+ namespace Serialization {
+@@ -638,6 +639,11 @@
      u32 binary_version{};
      meta.Read(binary_version);
      if (binary_version != Serialization::GowShaderVersion()) {
@@ -1950,7 +1970,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cp
          return false;
      }
  
-@@ -761,6 +766,10 @@
+@@ -761,6 +767,10 @@
  }
  
  bool PipelineCache::LoadGraphicsPipeline(Serialization::Archive& ar) {
@@ -1961,7 +1981,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cp
      sel.graphics_key.Deserialize(ar);
  
      GraphicsPipeline::SerializationSupport sdata{};
-@@ -822,6 +831,21 @@
+@@ -822,6 +832,21 @@
          return false;
      }
  
@@ -1983,6 +2003,22 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.cp
      std::vector<u32> spv{};
      Storage::DataBase::Instance().Load(Storage::BlobType::ShaderBinary,
                                         fmt::format("{:#018x}_{}", program->info.pgm_hash, perm_idx),
+@@ -830,6 +855,7 @@
+         return false;
+     }
+ 
++    Gow47::Prepare(spv, program->info.pgm_hash, perm_idx);
+     // Permutation hash depends on shader variation index. To prevent collisions, we need insert it
+     // at the exact position rather than append
+ 
+@@ -1147,6 +1173,7 @@
+                             spv);
+                     if (!spv.empty()) {
+                         const auto module_started = std::chrono::steady_clock::now();
++                        Gow47::Prepare(spv, stage->program->info.pgm_hash, stage->perm_idx);
+                         stage->module = CompileSPV(spv, stage->device);
+                         module_time = ElapsedNs(module_started);
+                         warm.module_ns += module_time;
 diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_runtime.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_runtime.cpp
 --- a/gpu/shadps4/video_core/renderer_vulkan/vk_runtime.cpp
 +++ b/gpu/shadps4/video_core/renderer_vulkan/vk_runtime.cpp
@@ -2172,3 +2208,167 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp b/gpu/shadp
      ASSERT_MSG(submit_result != vk::Result::eErrorDeviceLost, "Device lost during submit");
  
      // On Android, completion is cached and advanced by the bounded wait
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/gow47_spv.h b/gpu/shadps4/video_core/renderer_vulkan/gow47_spv.h
+new file mode 100644
+--- /dev/null
++++ b/gpu/shadps4/video_core/renderer_vulkan/gow47_spv.h
+@@ -0,0 +1,115 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++#pragma once
++#include <array>
++#include <vector>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <algorithm>
++#include <atomic>
++#include <mutex>
++#include <span>
++#include <string>
++#include <bit>
++
++namespace Vulkan::Gow47 {
++using Word = uint32_t;
++constexpr std::array<Word, 12> targets{
++    0x36a43e99, 0xded513de, 0x1ea6b721, 0xf6282446, 0x5aaf6262, 0xafdbc1fc,
++    0xc313f335, 0xaeb06794, 0xe0e41f5d, 0x22304504, 0x4d59bde3, 0xf2da155f};
++inline size_t Target(uint64_t id) {
++    return std::find(targets.begin(), targets.end(), id) - targets.begin();
++}
++
++// Match unsigned scalar, compile-time, in-range fields only. Reuse an
++// existing width constant. Do not change image access or floating point.
++inline unsigned Fold(std::vector<Word>& code) {
++    if (code.size()<6 || code[0]!=0x07230203 || !code[3] || code[3]>1048576)
++        return 0;
++    constexpr Word TypeInt=21, Constant=43, Shr=194, And=199, Extract=203;
++    struct Id { Word pos{}, refs{}; };
++    std::vector<Id> ids(code[3]);
++    std::array<Word,33> widths{};
++    Word type=0;
++    std::vector<std::pair<size_t,size_t>> changes;
++    for (size_t i=5;i<code.size();) {
++        const Word op=code[i]&65535, n=code[i]>>16;
++        if (!n || n>code.size()-i) return 0;
++        const Word* p=code.data()+i;
++        // Count literal collisions too. They can only disable a fold.
++        for (Word j=1;j<n;++j) if (p[j]<ids.size()) ++ids[p[j]].refs;
++        if (op==TypeInt && n==4 && p[2]==32 && p[3]==0 && !type) type=p[1];
++        if (type && n>=4 && p[1]==type && p[2]<ids.size()) {
++            if (op==Constant && n==4) {
++                ids[p[2]].pos=i;
++                if (p[3]<=32) widths[p[3]]=p[2];
++            } else if (op==Shr && n==5) ids[p[2]].pos=i;
++            else if (op==And && n==5 && p[3]<ids.size() && p[4]<ids.size()) {
++                for (Word side=3;side<=4;side++) {
++                    Word s=ids[p[side]].pos, m=ids[p[7-side]].pos;
++                    if (!s || !m || (code[s]&65535)!=Shr || (code[m]&65535)!=Constant) continue;
++                    const Word offset=code[s+4], mask=code[m+3];
++                    if (!mask || (mask & (mask+1)) || offset>=ids.size()) continue;
++                    Word o=ids[offset].pos, width=std::popcount(mask);
++                    if (!o || (code[o]&65535)!=Constant || !code[o+3] ||
++                        code[o+3]>32-width || !widths[width]) continue;
++                    changes.emplace_back(i,s);
++                }
++            }
++        }
++        i+=n;
++    }
++    if (changes.empty()) return 0;
++    unsigned folds=0;
++    std::vector<Word> rewrite(code.size());
++    constexpr Word skip=~Word{0};
++    for (auto [i,s]:changes) {
++        if (ids[code[s+2]].refs!=2) continue;
++        rewrite[i]=Word(s);
++        rewrite[s]=skip;
++        ++folds;
++    }
++    if (!folds) return 0;
++    std::vector<Word> result(code.begin(),code.begin()+5);
++    result.reserve(code.size()-4*folds);
++    for (size_t i=5;i<code.size();) {
++        const size_t n=code[i]>>16;
++        const Word s=rewrite[i];
++        if (s==0) {
++            result.insert(result.end(),code.begin()+i,code.begin()+i+n);
++        } else if (s!=skip) {
++            const Word maskId=code[i+3]==code[s+2]?code[i+4]:code[i+3];
++            const Word width=std::popcount(code[ids[maskId].pos+3]);
++            result.insert(result.end(),{(6u<<16)|Extract,type,code[i+2],
++                                        code[s+3],code[s+4],widths[width]});
++        }
++        i+=n;
++    }
++    code.swap(result);
++    return folds;
++}
++
++inline void Prepare(std::vector<Word>& code, uint64_t hash, size_t permutation) {
++    auto index=Target(hash);
++    if (index==targets.size() || code.empty()) return;
++    static const char* dir=std::getenv("GOW2018_SPV_DIR");
++    if (dir && *dir && permutation<4 && code.size()<=262144) {
++        static std::mutex lock;
++        std::lock_guard guard{lock};
++        char file[1024];
++        int len=std::snprintf(file,sizeof(file),"%s/%08x-%zu.spv",dir,targets[index],permutation);
++        if (len>0 && size_t(len)<sizeof(file)) {
++            if (auto* fp=std::fopen(file,"wb")) {
++                std::fwrite(code.data(),sizeof(Word),code.size(),fp);
++                std::fclose(fp);
++            }
++        }
++    }
++    const size_t words=code.size();
++    unsigned count=Fold(code);
++    static std::atomic<unsigned> reports[targets.size()]{};
++    if (reports[index].fetch_add(1,std::memory_order_relaxed)<4)
++        std::fprintf(stderr,"GOW47 SPV hash=%08x permutation=%zu words=%zu->%zu extracts=%u\n",
++                     targets[index],permutation,words,code.size(),count);
++}
++} // namespace Vulkan::Gow47
+diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.cpp
+@@ -37,6 +37,7 @@
+ #include "video_core/renderer_vulkan/vk_pipeline_serialization.h"
+ #include "video_core/renderer_vulkan/vk_scheduler.h"
+ #include "video_core/renderer_vulkan/vk_shader_util.h"
++#include "gow47_spv.h"
+ 
+ namespace Vulkan {
+ 
+@@ -657,8 +658,15 @@
+         DumpShader(spv, build->info.pgm_hash, build->info.hw_stage, build->permutation, "spv");
+         auto patch = GetShaderPatch(build->info.pgm_hash, build->info.hw_stage,
+                                     build->permutation, "spv");
+-        build->module = CompileSPV(patch && EmulatorSettings.IsPatchShaders() ? *patch : spv,
+-                                    instance.GetDevice());
++        if (patch && EmulatorSettings.IsPatchShaders()) {
++            build->module = CompileSPV(*patch, instance.GetDevice());
++        } else if (Gow47::Target(build->info.pgm_hash) < Gow47::targets.size()) {
++            std::vector<u32> optimized(spv.begin(), spv.end());
++            Gow47::Prepare(optimized, build->info.pgm_hash, build->permutation);
++            build->module = CompileSPV(optimized, instance.GetDevice());
++        } else {
++            build->module = CompileSPV(spv, instance.GetDevice());
++        }
+         build->binary = std::move(spv);
+         build->ir.reset();
+         compiler_pools.Recycle(std::move(build->pools));
+@@ -1290,7 +1298,13 @@
+         LOG_INFO(Loader, "Loaded patch for {} shader {:#x}", info.hw_stage, info.pgm_hash);
+         module = CompileSPV(*patch, instance.GetDevice());
+     } else {
+-        module = CompileSPV(spv, instance.GetDevice());
++        if (Gow47::Target(info.pgm_hash) < Gow47::targets.size()) {
++            std::vector<u32> optimized(spv.begin(), spv.end());
++            Gow47::Prepare(optimized, info.pgm_hash, perm_idx);
++            module = CompileSPV(optimized, instance.GetDevice());
++        } else {
++            module = CompileSPV(spv, instance.GetDevice());
++        }
+     }
+ 
+     RegisterShaderBinary(std::move(spv), info.pgm_hash, perm_idx);

@@ -1247,6 +1247,22 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp b/gpu/shad
          predication.BeginDraw(cmdbuf, zpass_query, pred.predicated, predicate_state);
          draw();
          if (square) [[unlikely]] {
+@@ -1564,13 +1575,13 @@
+ 
+     const auto [buffer, base] =
+         buffer_cache.ObtainBuffer(indirect.args, stride * max_count, false);
+-    needs_barrier |= runtime.IsBufferAccessed(buffer, base, stride * max_count);
++    needs_barrier = needs_barrier || runtime.IsBufferAccessed(buffer, base, stride * max_count);
+ 
+     const VideoCore::Buffer* count_buffer;
+     u64 count_offset;
+     if (count_address != 0) {
+         std::tie(count_buffer, count_offset) = buffer_cache.ObtainBuffer(count_address, 4, false);
+-        needs_barrier |= runtime.IsBufferAccessed(count_buffer, count_offset, 4);
++        needs_barrier = needs_barrier || runtime.IsBufferAccessed(count_buffer, count_offset, 4);
+     }
+ 
+     if (needs_barrier) {
 @@ -1607,6 +1618,7 @@
      const u64 args_offset = base;
      const vk::Buffer counts = count_address != 0 ? count_buffer->Handle() : vk::Buffer{};
@@ -1295,7 +1311,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp b/gpu/shad
      mark();
      if (probe17.trace) ProbePass(pipeline, false, true);
      pipeline->BindResources(set_writes, push_data);
-@@ -1701,12 +1726,18 @@
+@@ -1701,12 +1726,20 @@
          FrameCapture::Dispatch(cs.pgm_hash, dim_x, dim_y, dim_z);
      }
      const auto predicate_state = predication.CapturePredicate();
@@ -1310,12 +1326,36 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp b/gpu/shad
      });
 +    if (cs.pgm_hash == 0x3961879c) {
 +        if (auto* p = GpuProfiler::Get(); p && p->Sampling())
-+            p->Mark(0x45000000dd000001ull, [] { return std::string{"after 3961879c (transitions/gaps)"}; });
++            p->Mark(0x45000000dd000000ull + p->FillIndex(), [p] {
++                return fmt::format("after 3961879c #{}", p->FillIndex());
++            });
 +    }
      if (probe17.trace) ProbePass(pipeline, false, false);
      DebugState.IncDispatch();
  
-@@ -1793,6 +1824,7 @@
+@@ -1744,7 +1777,7 @@
+     }
+ 
+     const auto [buffer, base] = buffer_cache.ObtainBuffer(address + offset, size, false);
+-    needs_barrier |= runtime.IsBufferAccessed(buffer, base, size);
++    needs_barrier = needs_barrier || runtime.IsBufferAccessed(buffer, base, size);
+ 
+     if (needs_barrier) {
+         runtime.FlushBarriers();
+@@ -1752,6 +1785,12 @@
+ 
+     scheduler.EndRendering();
+     if (probe17.trace) ProbePass(pipeline, true, true);
++    if (auto* p = GpuProfiler::Get(); p && p->Sampling()) {
++        const auto& info = pipeline->GetStage(Shader::SwStage::Compute);
++        p->Mark(0x46000000cc000000ull ^ info.pgm_hash, [&] {
++            return fmt::format("dispatch indirect cs {:016x}", info.pgm_hash);
++        });
++    }
+     pipeline->BindResources(set_writes, push_data);
+ 
+     const vk::Pipeline handle = pipeline->Handle();
+@@ -1793,6 +1832,7 @@
      texture_cache.ProcessDownloadImages();
      texture_cache.RunGarbageCollector();
      buffer_cache.RecordEarlyReadbacks();
@@ -1323,7 +1363,42 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp b/gpu/shad
      runtime.TickFrame();
  }
  
-@@ -2552,8 +2584,21 @@
+@@ -2195,7 +2235,7 @@
+         const u64 size = memory->ClampRangeSize(range.base_address, range.GetSize());
+         std::tie(range.buffer, range.offset) =
+             buffer_cache.ObtainBuffer(range.base_address, size, false);
+-        needs_barrier |= runtime.IsBufferAccessed(range.buffer, range.offset, size);
++        needs_barrier = needs_barrier || runtime.IsBufferAccessed(range.buffer, range.offset, size);
+     }
+ 
+     // Bind vertex buffers
+@@ -2233,6 +2273,7 @@
+ }
+ 
+ void Rasterizer::EmitIndexBuffer() {
++    if (!scheduler.NeedIndex(index_bind.handle, index_bind.offset, index_bind.type)) return;
+     scheduler.Record([handle = index_bind.handle, offset = index_bind.offset,
+                       type = index_bind.type](vk::CommandBuffer cmdbuf) {
+         cmdbuf.bindIndexBuffer(handle, offset, type);
+@@ -2253,7 +2294,7 @@
+     const u32 index_buffer_size = regs.num_indices * index_size;
+     const auto [buffer, offset] =
+         buffer_cache.ObtainBuffer(index_address, index_buffer_size, false);
+-    needs_barrier |= runtime.IsBufferAccessed(buffer, offset, index_buffer_size);
++    needs_barrier = needs_barrier || runtime.IsBufferAccessed(buffer, offset, index_buffer_size);
+     index_bind = {buffer->Handle(), offset, index_type};
+ }
+ 
+@@ -2457,7 +2498,7 @@
+             if (desc.buffer_type == Shader::BufferType::GdsBuffer) {
+                 const auto* gds_buf = buffer_cache.GetGdsBuffer();
+                 buffer_infos.emplace_back(gds_buf->Handle(), 0, gds_buf->SizeBytes());
+-                needs_barrier |= runtime.IsBufferAccessed(gds_buf, 0, gds_buf->SizeBytes());
++                needs_barrier = needs_barrier || runtime.IsBufferAccessed(gds_buf, 0, gds_buf->SizeBytes());
+             } else if (desc.buffer_type == Shader::BufferType::Flatbuf) {
+                 auto& vk_buffer = buffer_cache.GetStreamBuffer();
+                 const u32 ubo_size = stage.FlatUserData().size() * sizeof(u32);
+@@ -2552,8 +2593,21 @@
                      LOG_DEBUG(Render, "Clamped size from {} to {} for stage {:#x}",
                                requested, size, stage.pgm_hash);
                  }
@@ -1345,7 +1420,16 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp b/gpu/shad
                  const u64 offset_aligned = Common::AlignDown(offset, alignment);
                  const u64 adjust = offset - offset_aligned;
                  if (adjust % 4 != 0) {
-@@ -4067,7 +4112,10 @@
+@@ -2567,7 +2621,7 @@
+                     // Raw storage-buffer writes can also make an aliased cached image stale.
+                     texture_cache.InvalidateMemoryFromGPU(vsharp.base_address, size);
+                 }
+-                needs_barrier |= runtime.IsBufferAccessed(buffer, offset, size, desc.is_written);
++                needs_barrier = needs_barrier || runtime.IsBufferAccessed(buffer, offset, size, desc.is_written);
+             }
+         }
+ 
+@@ -4067,7 +4121,10 @@
  
  void Rasterizer::MarkPass(const GraphicsPipeline* pipeline, const RenderState& state) {
      auto* profiler = GpuProfiler::Get();
@@ -1372,7 +1456,32 @@ index 154a8d2..40d97f4 100644
 diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.h b/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.h
 --- a/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.h
 +++ b/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.h
-@@ -701,6 +701,7 @@
+@@ -59,6 +59,24 @@
+     u16 height;
+     u16 num_layers;
+     u16 num_color_attachments;
++
++    // A load on identical attachments continues the previous stores in place.
++    bool CanContinue(const RenderState& next) const noexcept {
++        if (width != next.width || height != next.height || num_layers != next.num_layers ||
++            num_color_attachments != next.num_color_attachments || num_color_attachments > 8)
++            return false;
++        for (u32 i = 0; i < num_color_attachments; ++i) {
++            const auto& a = color_attachments[i];
++            const auto& b = next.color_attachments[i];
++            if (b.is_clear || a.image_view != b.image_view || a.image_layout != b.image_layout)
++                return false;
++        }
++        const auto& a = depth_stencil_attachment;
++        const auto& b = next.depth_stencil_attachment;
++        return !b.depth_clear && !b.stencil_clear && a.has_depth == b.has_depth &&
++               a.has_stencil == b.has_stencil && a.image_view == b.image_view &&
++               a.image_layout == b.image_layout;
++    }
+ 
+     bool operator==(const RenderState& other) const noexcept {
+         return std::memcmp(this, &other, sizeof(RenderState)) == 0;
+@@ -701,6 +719,7 @@
  
      /// Ends current rendering scope.
      void EndRendering();
@@ -1380,16 +1489,35 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.h b/gpu/shadps4
  
      /// Sets a function to be called on every scheduler submission.
      void SetSubmitCallback(SubmitFunc&& on_submit) {
-@@ -722,6 +723,8 @@
+@@ -722,6 +741,9 @@
      /// records directly (Record() included, so callers may mix both) until the next
      /// KickRecording() or submission.
      [[gnu::noinline]] vk::CommandBuffer CommandBuffer() {
++        gow_index = nullptr;
 +        gow_compute = nullptr;
 +        gow_bound = nullptr; // external commands may replace the graphics pipeline
          if (recording_threaded && !direct_mode) {
              SyncRecording();
              direct_mode = true;
-@@ -831,6 +834,45 @@
+@@ -800,6 +822,17 @@
+     /// Hands recorded commands to the recording thread. Called at points where no caller holds
+     /// the raw command buffer (end of draws and dispatches); small batches are kept.
+     void KickRecording(bool force = false);
++
++    bool NeedIndex(vk::Buffer buffer, u64 offset, vk::IndexType type) {
++        if (is_rendering && buffer && gow_index == buffer && gow_offset == offset && gow_type == type) {
++            ++gow_saved_ib;
++            return false;
++        }
++        gow_index = buffer;
++        gow_offset = offset;
++        gow_type = type;
++        return true;
++    }
+ 
+     /// Waits until every recorded command is in the command buffer.
+     void SyncRecording();
+@@ -831,6 +864,45 @@
      /// the write cannot overtake an earlier fence. Otherwise the guest, seeing the later value,
      /// may free memory the earlier fence then writes into (corrupted heap, guest fault).
      void WaitDeferredSignals();
@@ -1435,11 +1563,23 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.h b/gpu/shadps4
  
      /// Whether a render pass with exactly this state is open.
      [[nodiscard]] bool IsRenderingWith(const RenderState& state) const {
-@@ -935,6 +977,9 @@
+@@ -839,7 +911,7 @@
+ 
+     /// Whether BeginRendering(state) would start a new render pass.
+     [[nodiscard]] bool WillBeginRendering(const RenderState& state) const {
+-        return !(is_rendering && render_state == state);
++        return !(is_rendering && (render_state == state || render_state.CanContinue(state)));
+     }
+ 
+     /// CommandBuffer() calls that waited for a recording thread (GOW3_FRAME_STATS).
+@@ -935,6 +1007,12 @@
      std::jthread priority_pending_ops_thread;
      RenderState render_state;
      bool is_rendering = false;
 +    vk::Pipeline gow_bound{}, gow_compute{};
++    vk::Buffer gow_index{};
++    vk::IndexType gow_type{};
++    u64 gow_offset{}, gow_saved_ib{}, gow_merged{}, gow_mrt{}, gow_z{};
 +    unsigned gow_cs_seen{}, gow_cs_reused{};
 +    u64 gow_draws{}, gow_reused{}, gow_depth_reused{}, gow_material_reused{};
      // gow3: threaded recording
@@ -1525,7 +1665,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.cpp b/gpu/sh
          auto& total = totals[keys[which][i]];
          total.ms += ms;
          ++total.segments;
-@@ -111,13 +134,46 @@
+@@ -111,13 +134,51 @@
      for (const auto& [key, total] : sorted) {
          sum += total.ms;
      }
@@ -1553,6 +1693,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.cpp b/gpu/sh
 +    copy_bytes = 0;
 +    sampled_draws = depth_draws = sampled_frames = 0;
 +    material_draws.clear();
++    double indirect = 0, copies = 0, images = 0, memory = 0;
 +    double mrt = 0, depth = 0, dispatch = 0, gaps = 0, fill = 0, tail = 0;
 +    for (size_t i = 0; i < sorted.size(); ++i) {
          const auto& [key, total] = sorted[i];
@@ -1560,7 +1701,11 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.cpp b/gpu/sh
 +        const auto& label = described[key];
 +        const double ms = total.ms / frames;
 +        const bool focus = label.starts_with("dispatch cs 3961879c #");
-+        if (focus) fill += ms;
++        if (label.starts_with("dispatch indirect ")) indirect += ms;
++        else if (label == "tail396 copy") copies += ms;
++        else if (label == "tail396 image barrier") images += ms;
++        else if (label == "tail396 memory barrier") memory += ms;
++        else if (focus) fill += ms;
 +        else if (label.starts_with("after 3961879c")) tail += ms;
 +        else if (label.starts_with("dispatch ")) dispatch += ms;
 +        else if (label.starts_with("(between submissions")) gaps += ms;
@@ -1570,15 +1715,15 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.cpp b/gpu/sh
 +        std::fprintf(stderr, "  %6.3f ms/frame %5.1f/frame  %s\n", total.ms / frames,
                      double(total.segments) / frames, described[key].c_str());
      }
-+    std::fprintf(stderr, "GOW45 all intervals ms/frame mrt5=%.3f depthOnly=%.3f cs396=%.3f after396=%.3f otherCs=%.3f submitGaps=%.3f other=%.3f\n",
-+        mrt, depth, fill, tail, dispatch, gaps, sum/frames-mrt-depth-fill-tail-dispatch-gaps);
++    std::fprintf(stderr, "GOW46 all intervals ms/frame mrt5=%.3f depthOnly=%.3f cs396=%.3f after396=%.3f indirect=%.3f copy396=%.3f image396=%.3f mem396=%.3f otherCs=%.3f submitGaps=%.3f other=%.3f\n",
++        mrt, depth, fill, tail, indirect, copies, images, memory, dispatch, gaps, sum/frames-indirect-copies-images-memory-mrt-depth-fill-tail-dispatch-gaps);
      totals.clear();
      frames = 0;
  }
 diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.h b/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.h
 --- a/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.h
 +++ b/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.h
-@@ -29,9 +29,31 @@
+@@ -29,9 +29,33 @@
      }
      static void Init(const Instance& instance, Scheduler& scheduler);
  
@@ -1596,6 +1741,8 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.h b/gpu/shad
 +        if (!paused) { ++copy_regions; copy_bytes += bytes; }
 +    }
 +    bool Sampling() const { return !paused; }
++    u32 FillIndex() const { return fill_index; }
++    bool InTail() const { return !paused && (current >> 16) == 0x45000000dd00ull; }
 +    u32 NextFill() { return ++fill_index; }
 +    void NoteDraw(u64 ps, u32 count) {
 +        ++sampled_draws;
@@ -1610,7 +1757,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.h b/gpu/shad
          if (!described.contains(key)) {
              described.emplace(key, describe());
          }
-@@ -74,7 +96,16 @@
+@@ -74,7 +98,16 @@
      std::array<u32, NumSlices> used{};
      std::array<bool, NumSlices> pending{};
      std::array<u64, NumSlices> ticks{}; ///< scheduler tick of each pending slice's last timestamp
@@ -1655,7 +1802,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_instance.cpp b/gpu/shadps
  
      // Optional
      maintenance_5 = add_extension(VK_KHR_MAINTENANCE_5_EXTENSION_NAME);
-+    const bool requested_vrs = EmulatorSettingsImpl::Flag("GOW2018_MATERIAL_VRS", false);
++    const bool requested_vrs = false;
 +    const auto rates = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPhysicalDeviceFragmentShadingRatesKHR;
 +    if (requested_vrs && rates &&
 +        std::find(available_extensions.begin(), available_extensions.end(),
@@ -1847,22 +1994,116 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_runtime.cpp b/gpu/shadps4
      const bool bounded = copies.size() > 4;
      u64 src_min = ~0ULL, src_max = 0, dst_min = ~0ULL, dst_max = 0;
      if (bounded) {
-@@ -875,6 +877,8 @@
+@@ -134,18 +136,29 @@
+                       IsBufferAccessed(dst, dst_min, dst_max - dst_min, true);
+     } else {
+         for (const auto& copy : copies) {
+-            needs_flush |= IsBufferAccessed(src, copy.srcOffset, copy.size);
+-            needs_flush |= IsBufferAccessed(dst, copy.dstOffset, copy.size, true);
++            if (needs_flush) break;
++            needs_flush = IsBufferAccessed(src, copy.srcOffset, copy.size);
++            needs_flush = needs_flush || IsBufferAccessed(dst, copy.dstOffset, copy.size, true);
+         }
+     }
+     if (needs_flush) {
+         FlushBarriers();
+     }
+ 
++    auto* timer46 = GpuProfiler::Get();
++    const u64 tail46 = timer46 && timer46->Records(&scheduler) && timer46->InTail()
++                         ? timer46->Current() : 0;
++    if (tail46) {
++        const u32 kind = 1u;
++        timer46->Mark(0x46000000dd000000ull + kind, [kind] {
++            return std::string(kind == 1 ? "tail396 copy" : kind == 2 ? "tail396 image barrier" : "tail396 memory barrier");
++        });
++    }
+     scheduler.Record([src_handle = src->Handle(), dst_handle = dst->Handle(),
+                       regions = scheduler.RecordData(copies)](vk::CommandBuffer cmdbuf) {
+         cmdbuf.copyBuffer(src_handle, dst_handle, regions.size(), regions.data());
+     });
++    if (tail46) timer46->Resume(tail46);
+ 
+     if (bounded) {
+         AccessBuffer(src, src_min, src_max - src_min, vk::PipelineStageFlagBits2::eCopy,
+@@ -237,7 +250,7 @@
+                 vk::AccessFlagBits2::eTransferWrite);
+     for (const auto& copy : upload_copies) {
+         const auto copy_size = BufferImageCopySize(copy, dst->info.pixel_format);
+-        needs_flush |= IsBufferAccessed(src, copy.bufferOffset, copy_size);
++        needs_flush = needs_flush || IsBufferAccessed(src, copy.bufferOffset, copy_size);
+     }
+     if (needs_flush) {
+         FlushBarriers();
+@@ -296,7 +309,7 @@
+                 vk::AccessFlagBits2::eTransferRead);
+     for (const auto& copy : download_copies) {
+         const auto copy_size = BufferImageCopySize(copy, src->info.pixel_format);
+-        needs_flush |= IsBufferAccessed(dst, copy.bufferOffset, copy_size, true);
++        needs_flush = needs_flush || IsBufferAccessed(dst, copy.bufferOffset, copy_size, true);
+     }
+     if (needs_flush) {
+         FlushBarriers();
+@@ -446,7 +459,7 @@
+                 vk::AccessFlagBits2::eTransferRead);
+     needs_flush |= Transit(dst, vk::ImageLayout::eTransferDstOptimal,
+                            vk::PipelineStageFlagBits2::eCopy, vk::AccessFlagBits2::eTransferWrite);
+-    needs_flush |= IsBufferAccessed(buffer, offset, copy_size);
++    needs_flush = needs_flush || IsBufferAccessed(buffer, offset, copy_size);
+     if (needs_flush) {
+         FlushBarriers();
+     }
+@@ -875,6 +888,17 @@
      }
  
      scheduler.EndRendering();
 +    if (auto* p = GpuProfiler::Get(); p && p->Records(&scheduler))
 +        p->NoteBarrier(dep_info.imageMemoryBarrierCount);
++    auto* timer46 = GpuProfiler::Get();
++    const u64 tail46 = timer46 && timer46->Records(&scheduler) && timer46->InTail()
++                         ? timer46->Current() : 0;
++    if (tail46) {
++        const u32 kind = dep_info.imageMemoryBarrierCount ? 2u : 3u;
++        timer46->Mark(0x46000000dd000000ull + kind, [kind] {
++            return std::string(kind == 1 ? "tail396 copy" : kind == 2 ? "tail396 image barrier" : "tail396 memory barrier");
++        });
++    }
      scheduler.Record([memory = memory_barrier, has_memory = dep_info.memoryBarrierCount != 0,
                        images = scheduler.RecordData(std::span<const vk::ImageMemoryBarrier2>(
                            image_barriers.data(), image_barriers.size()))](vk::CommandBuffer cmdbuf) {
+@@ -886,6 +910,7 @@
+         };
+         cmdbuf.pipelineBarrier2(info);
+     });
++    if (tail46) timer46->Resume(tail46);
+ 
+     memory_barrier.srcStageMask = vk::PipelineStageFlagBits2::eNone;
+     memory_barrier.srcAccessMask = vk::AccessFlagBits2::eNone;
 diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp b/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp
 --- a/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp
 +++ b/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp
-@@ -128,10 +128,12 @@
+@@ -61,6 +61,16 @@
+     if (is_rendering && render_state == new_state) {
+         return;
+     }
++    if (is_rendering && render_state.CanContinue(new_state)) {
++        render_state = new_state;
++        gow_mrt += new_state.num_color_attachments == 5;
++        gow_z += new_state.num_color_attachments == 0;
++        if ((++gow_merged & 255) == 1)
++            std::fprintf(stderr, "GOW46 merged=%llu mrt5=%llu depth=%llu indexSaved=%llu\n",
++                (unsigned long long)gow_merged, (unsigned long long)gow_mrt,
++                (unsigned long long)gow_z, (unsigned long long)gow_saved_ib);
++        return;
++    }
+     EndRendering();
+     is_rendering = true;
+     render_state = new_state;
+@@ -128,10 +138,13 @@
  }
  
  void Scheduler::EndRendering() {
++    gow_index = nullptr;
 +    gow_compute = nullptr;
      if (!is_rendering) {
          return;
@@ -1872,7 +2113,17 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp b/gpu/shadp
      Record([](vk::CommandBuffer cmdbuf) { cmdbuf.endRendering(); });
  }
  
-@@ -431,9 +433,6 @@
+@@ -235,7 +248,8 @@
+     // Callers kick where nobody holds the raw command buffer: deferral resumes.
+     direct_mode = false;
+     // Batches of tens of KiB keep the queue handoff cheap relative to the work it carries.
+-    if (!force && full_chunks.empty() && CurrentChunk().Size() < 32 * 1024) {
++    if (!force && full_chunks.empty() && CurrentChunk().Size() <
++        (queued_chunks.load(std::memory_order_relaxed) ? 32u : 16u) * 1024) {
+         return;
+     }
+     if (full_chunks.empty() && CurrentChunk().Empty()) {
+@@ -431,9 +445,6 @@
          return std::getenv("GOW3_ANDROID_PORT") != nullptr &&
                 !(opt_out && opt_out[0] == '1');
      }();
@@ -1882,7 +2133,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp b/gpu/shadp
  
  #if TRACY_GPU_ENABLED
      auto* profiler_ctx = instance.GetProfilerContext();
-@@ -452,10 +451,23 @@
+@@ -452,10 +463,23 @@
          // Until the next submission's first timestamp: mostly the GPU waiting for it.
          profiler->Mark(0x5B317ull, [] { return std::string{"(between submissions: GPU idle)"}; });
      }
@@ -1906,7 +2157,7 @@ diff --git a/gpu/shadps4/video_core/renderer_vulkan/vk_scheduler.cpp b/gpu/shadp
  
      const vk::Semaphore timeline = work_semaphore.Handle();
      info.AddSignal(timeline, signal_value);
-@@ -484,7 +496,13 @@
+@@ -484,7 +508,13 @@
      };
  
      ImGui::Core::TextureManager::Submit();

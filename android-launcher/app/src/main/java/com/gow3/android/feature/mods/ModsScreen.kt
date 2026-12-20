@@ -71,11 +71,6 @@ internal fun ModsScreen() {
         }
         Text(tr("O modo 5 usa a iluminação do quadro anterior. Se a exposição oscilar, teste o modo 3.",
             "Mode 5 uses lighting from the previous frame. Try mode 3 if exposure flickers."),color=colors.textMuted)
-        Toggle(tr("Turnip · VRS 2×2 em materiais","Turnip · 2×2 material shading"),ini["gow2018_material_vrs"] != "0") {
-            save(mapOf("gow2018_material_vrs" to if(it) "1" else "0"))
-        }
-        Text(tr("Reduz o trabalho em materiais compatíveis. Pode suavizar detalhes. A resolução da tela e a interface são mantidas.",
-            "Reduces work on supported materials. Fine detail may soften. Screen resolution and UI stay unchanged."),color=colors.textMuted)
         Toggle(tr("Medir tempo da GPU por passe","Measure GPU time per pass"),ini["gow2018_gpu_timing"] != "0") {
             save(mapOf("gow2018_gpu_timing" to if(it) "1" else "0"))
         }
@@ -84,7 +79,7 @@ internal fun ModsScreen() {
         Toggle(tr("Preparação paralela de desenhos", "Parallel draw preparation"), ini["gow2018_test_pipe"] != "0") {
             save(mapOf("gow2018_test_pipe" to if(it) "1" else "0"))
         }
-        Toggle(tr("Turnip · Desativar LRZ", "Turnip · Disable LRZ"), ini["gow2018_depth_fix"] != "0") {
+        Toggle(tr("Turnip · Desativar LRZ", "Turnip · Disable LRZ"), ini["gow2018_depth_fix"] == "1") {
             save(mapOf("gow2018_depth_fix" to if(it) "1" else "0"))
         }
         Text(tr("Perfis do Bachata","Bachata presets"),color=colors.gold,fontWeight=FontWeight.Bold)

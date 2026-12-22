@@ -143,6 +143,7 @@ if [ "${1:-game}" = game ] && [ "$(setting gow2018_spv_export)" = 1 ]; then
         unset GOW2018_SPV_DIR
     fi
 fi
+export GOW2018_CAPTURE_DIR="${GOW2018_CAPTURE_DIR:-$files/diagnostics/logs/gpu-capture}"
 if [ "${1:-game}" = game ]; then
     export GOW2018_SELECTIVE_VRS55=0
     if [ "$use_tu" = 1 ] && [ "$(setting gow2018_selective_vrs55)" = 1 ]; then
@@ -156,7 +157,6 @@ if [ "${1:-game}" = game ]; then
         echo "GOW55 work samples enabled, KGSL traffic=${GOW2018_TRAFFIC55:-0}"
     fi
 fi
-export GOW2018_CAPTURE_DIR="${GOW2018_CAPTURE_DIR:-$files/diagnostics/logs/gpu-capture}"
 rm -f "$GOW2018_CAPTURE_DIR/request"
 probe="$runtime/bin/gow3-probe"
 case ${1:-game} in vulkan) exec "$probe" --vulkan-only ;; esac

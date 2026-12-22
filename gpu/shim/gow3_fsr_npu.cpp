@@ -445,7 +445,7 @@ bool Init(uint32_t render_width, uint32_t render_height,
     }
 
     const char* graph_name = std::getenv("GOW3_QNN_GRAPH_NAME");
-    if (!graph_name || !graph_name[0]) graph_name = "fsr4_upscale";
+    if (!graph_name || !graph_name[0]) graph_name = "k1h_a";
 
     if (g_adapter.graph_retrieve(g_context, graph_name, &g_graph) != kQnnSuccess || !g_graph) {
         CloseLibsLocked();

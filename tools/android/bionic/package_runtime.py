@@ -44,10 +44,12 @@ def main():
             bundle_path = Path(qnn_bundle)
             if not bundle_path.is_dir():
                 raise FileNotFoundError(f'GOW3_QNN_BUNDLE_DIR not found: {bundle_path}')
-            shutil.copytree(bundle_path, qnn_dst, dirs_exist_ok=True, ignore=shutil.ignore_patterns('.*'))
+            shutil.copytree(bundle_path, qnn_dst, dirs_exist_ok=True,
+                            ignore=shutil.ignore_patterns('.*', 'alt_qairt_2.51', 'include'))
         qnn_built = source/'qnn'
         if qnn_built.is_dir():
-            shutil.copytree(qnn_built, qnn_dst, dirs_exist_ok=True, ignore=shutil.ignore_patterns('.*'))
+            shutil.copytree(qnn_built, qnn_dst, dirs_exist_ok=True,
+                            ignore=shutil.ignore_patterns('.*', 'alt_qairt_2.51', 'include'))
         # Reproducible Android Python install; keep stdlib modules, not build/test/development files.
         python = runtime/'python'
         (python/'bin').mkdir(parents=True)

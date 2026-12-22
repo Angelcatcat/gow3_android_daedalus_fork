@@ -15,6 +15,7 @@
 #include <vk_mem_alloc.h>
 
 #include "gow3_settings.h"
+#include "gow3_fsr_npu.h"
 #include "gow3_toggles.h"
 #include "ffx_vk_portable.h"
 #include "video_core/host_shaders/upscale_merge_comp.h"
@@ -2107,6 +2108,29 @@ bool TemporalUpscaler::RecordFsr4(vk::CommandBuffer cmdbuf, Fsr4Upscaler::Image 
     // Same jitter convention as FSR 3; the menu (or toggle 1 << 26) flips it for tests.
     const float sign =
         Gow3Toggle::Disabled(1u << 26) != settings.fsr4_invert_jitter.load() ? -1.0f : 1.0f;
+    if (settings.upscaler == Gow3Settings::UpscalerFsr4Npu) {
+        static u32 npu_rw = 0, npu_rh = 0, npu_ow = 0, npu_oh = 0;
+        static bool npu_attempted = false;
+        static std::string npu_reason;
+        if (!npu_attempted || npu_rw != w || npu_rh != h || npu_ow != ow || npu_oh != oh) {
+            npu_attempted = true;
+            npu_rw = w;
+            npu_rh = h;
+            npu_ow = ow;
+            npu_oh = oh;
+            Gow3FsrNpu::Init(w, h, ow, oh);
+        }
+        const auto npu_status = Gow3FsrNpu::GetStatus();
+        if (npu_status.initialized &&
+            Gow3FsrNpu::DispatchFrame(-1, -1, -1, -1, sign * jitter[0], sign * jitter[1], frame_ms)) {
+            Gow3Settings::Get().fsr4_problem = nullptr;
+            return true;
+        }
+        if (npu_status.reason && npu_reason != npu_status.reason) {
+            npu_reason = npu_status.reason;
+            Gow3Settings::Get().fsr4_problem = npu_reason.c_str();
+        }
+    }
     const bool ok = fsr4->Record({
         .cmdbuf = cmdbuf,
         .color = color,

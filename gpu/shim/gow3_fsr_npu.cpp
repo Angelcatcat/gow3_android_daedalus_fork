@@ -217,7 +217,7 @@ void ReleaseSessionLocked() {
         g_context = nullptr;
     }
     if (g_backend && g_adapter.backend_free) {
-        g_adapter.backend_free(g_backend, nullptr);
+        g_adapter.backend_free(g_backend);
         g_backend = nullptr;
     }
 }

@@ -16,7 +16,7 @@ mkdir -p "$TMPDIR" "$HOME/.fex-emu" "$HOME/.cache/fex-emu" "$base/user" "$base/l
 [ -f "$GOW3_CONFIG" ] || cp "$base/gow3.default.ini" "$GOW3_CONFIG"
 setting() { sed -n "s/^$1=//p" "$GOW3_CONFIG" | tail -n 1; }
 chip=$("$runtime/bin/kgsl-chip-id" 2>/dev/null || true)
-unset GOW2018_UBWC54
+unset GOW2018_UBWC54 GOW2018_TRAFFIC55 GOW2018_WORK55
 turnip=${GOW3_BIONIC_DRIVER:-auto}
 case "$turnip" in
  auto) case "$chip" in 0x44??????) turnip=gen8 ;; 0x07??????|0x43020[01]00|0x43030b00|0x43050a01|0x43050b00|0x43051401) turnip=adreno7xx ;; *) turnip=system ;; esac ;;
@@ -42,9 +42,9 @@ if [ "${1:-game}" = game ] && [ "$turnip" = custom ]; then
     driver_dir=${custom%/*}
     driver_key=${driver_dir##*/}
     # Keep the old layout with any other imported ZIP for paired device tests.
-    if [ "$driver_key" = "b04b4a7c161f7aeb4e2cc4c942ca00235cce4c5f47bac0aa58e2f6b46c308297" ]; then
+    if [ "$driver_key" = "b04b4a7c161f7aeb4e2cc4c942ca00235cce4c5f47bac0aa58e2f6b46c308297" ] || [ "$driver_key" = "56166d0d906f9540df2781685a5d73123d921626f573e4b149423773eb9cd974" ]; then
         export GOW2018_UBWC54=1
-        echo "GOW54 UBWC format lists requested for R54"
+        echo "GOW55 UBWC format lists requested"
     fi
     case "$driver_key" in
         ''|*[!0-9a-fA-F]*) driver_key= ;;
@@ -105,7 +105,7 @@ if [ "$(setting gow2018_test_pipe)" = 0 ]; then export GOW3_DRAW_PIPE=0; fi
 [ -r "$runtime/parallel/libgow3gpu.so" ] || { echo 'Missing graphics runtime' >&2; exit 2; }
 export LD_LIBRARY_PATH="$runtime/parallel:$LD_LIBRARY_PATH"
 echo "GOW2018 readback: mode=$GOW3_READBACKS linearImages=$GOW3_READBACK_LINEAR asyncFault=$GOW2018_ASYNC_FAULT prefetch=$GOW2018_PREFETCH balanced=$GOW2018_BALANCED lightMask=$GOW2018_LIGHT_MASK hdrPipeline=$GOW2018_HDR_PIPELINE"
-echo "GOW2018 buffers policy: prefetch=$GOW2018_PREFETCH parallel=$GOW3_DRAW_PIPE extraKiB=192 inline=1 renderer=R54"
+echo "GOW2018 buffers policy: prefetch=$GOW2018_PREFETCH parallel=$GOW3_DRAW_PIPE extraKiB=192 inline=1 renderer=R55"
 export GOW2018_FILTER_GEOMETRY=1 GOW3_DEFERRED_READBACK=1 GOW2018_WAIT_SITES=1
 if [ "$(setting gow2018_filter_geometry)" = 0 ]; then export GOW2018_FILTER_GEOMETRY=0; fi
 
@@ -141,6 +141,19 @@ if [ "${1:-game}" = game ] && [ "$(setting gow2018_spv_export)" = 1 ]; then
         echo "GOW49 dynamic shader capture enabled, paired GPU timestamps"
     else
         unset GOW2018_SPV_DIR
+    fi
+fi
+if [ "${1:-game}" = game ]; then
+    export GOW2018_SELECTIVE_VRS55=0
+    if [ "$use_tu" = 1 ] && [ "$(setting gow2018_selective_vrs55)" = 1 ]; then
+        export GOW2018_SELECTIVE_VRS55=1
+    fi
+    workdir="$files/diagnostics/logs/work55"
+    mkdir -p "$workdir" && rm -f "$workdir"/work55-*.csv "$workdir"/work55-*.csv.tmp
+    if [ "$GOW3_GPU_PROFILE" = 1 ] && [ -d "$workdir" ]; then
+        export GOW2018_WORK55="$workdir"
+        if [ "${driver_key:-}" = "56166d0d906f9540df2781685a5d73123d921626f573e4b149423773eb9cd974" ]; then export GOW2018_TRAFFIC55=1; fi
+        echo "GOW55 work samples enabled, KGSL traffic=${GOW2018_TRAFFIC55:-0}"
     fi
 fi
 export GOW2018_CAPTURE_DIR="${GOW2018_CAPTURE_DIR:-$files/diagnostics/logs/gpu-capture}"

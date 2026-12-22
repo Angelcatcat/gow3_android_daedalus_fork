@@ -71,11 +71,16 @@ internal fun ModsScreen() {
         }
         Text(tr("O modo 5 usa a iluminação do quadro anterior. Se a exposição oscilar, teste o modo 3.",
             "Mode 5 uses lighting from the previous frame. Try mode 3 if exposure flickers."),color=colors.textMuted)
+        Toggle(tr("VRS seletivo 2×2 (experimental)", "Selective 2×2 VRS (experimental)"),ini["gow2018_selective_vrs55"] == "1") {
+            save(mapOf("gow2018_selective_vrs55" to if(it) "1" else "0"))
+        }
+        Text(tr("Aplica VRS só aos pares de shaders selecionados. Se as cores mudarem, desative e reinicie o jogo.",
+            "Uses VRS only on selected shader pairs. Disable and restart if colors change."),color=colors.textMuted)
         Toggle(tr("Medir tempo da GPU por passe","Measure GPU time per pass"),ini["gow2018_gpu_timing"] != "0") {
             save(mapOf("gow2018_gpu_timing" to if(it) "1" else "0"))
         }
-        Text(tr("Amostra um quadro a cada 23. O resultado aparece nos logs. Reinicie o jogo após alterar.",
-            "Samples one frame in 23. Results appear in the logs. Restart the game after changes."),color=colors.textMuted)
+        Text(tr("Tempo a cada 23 quadros e trabalho por shader a cada 115. Os CSV ficam nos logs. Reinicie o jogo após alterar.",
+            "Timing every 23 frames and per-shader work every 115. CSV files are included in logs. Restart the game after changes."),color=colors.textMuted)
         Toggle(tr("Capturar shaders mais caros", "Capture most expensive shaders"),ini["gow2018_spv_export"] == "1") {
             save(mapOf("gow2018_spv_export" to if(it) "1" else "0"))
         }

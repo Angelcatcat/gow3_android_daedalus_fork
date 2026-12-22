@@ -1,0 +1,320 @@
+--- a/gpu/shadps4/video_core/renderer_vulkan/gow49_capture.h
++++ b/gpu/shadps4/video_core/renderer_vulkan/gow49_capture.h
+@@ -45,6 +45,7 @@
+ struct Work {
+     Id hash{}, vs{};
+     unsigned colors{}, kind{};
++    unsigned width{}, height{}, x{}, y{}, z{}, dx{}, dy{}, dz{};
+     bool operator<(const Work& b) const {
+         return std::tie(hash,vs,colors,kind)<std::tie(b.hash,b.vs,b.colors,b.kind);
+     }
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_instance.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_instance.cpp
+@@ -5,6 +5,7 @@
+ #include <boost/container/static_vector.hpp>
+ #include <fmt/format.h>
+ #include <cstdio>
++#include <cstdlib>
+ #include <algorithm>
+ #include <fmt/ranges.h>
+ 
+@@ -288,7 +289,8 @@
+ 
+     // Optional
+     maintenance_5 = add_extension(VK_KHR_MAINTENANCE_5_EXTENSION_NAME);
+-    const bool requested_vrs = false;
++    const char* uniform55=std::getenv("GOW2018_SELECTIVE_VRS55");
++    const bool requested_vrs = uniform55 && uniform55[0]=='1';
+     const auto rates = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPhysicalDeviceFragmentShadingRatesKHR;
+     if (requested_vrs && rates &&
+         std::find(available_extensions.begin(), available_extensions.end(),
+@@ -544,6 +546,7 @@
+                 .wideLines = features.wideLines,
+                 .multiViewport = features.multiViewport,
+                 .samplerAnisotropy = features.samplerAnisotropy,
++                .pipelineStatisticsQuery = features.pipelineStatisticsQuery,
+                 .vertexPipelineStoresAndAtomics = features.vertexPipelineStoresAndAtomics,
+                 .fragmentStoresAndAtomics = features.fragmentStoresAndAtomics,
+                 .shaderImageGatherExtended = features.shaderImageGatherExtended,
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.h
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.h
+@@ -7,6 +7,7 @@
+ #pragma once
+ 
+ #include "gow49_capture.h"
++#include "gow55_work.h"
+ #include <array>
+ #include <chrono>
+ #include <cstdio>
+@@ -104,7 +105,10 @@
+ 
+     vk::Device device;
+     Scheduler& scheduler;
+-    vk::UniqueQueryPool pool;
++    vk::UniqueQueryPool pool, statistics55;
++    std::array<long long,NumSlices> time55{};
++    Gow49::Export55 export55;
++    static constexpr u32 Per55=SliceQueries/2;
+     double period_ns = 1.0;
+     u32 slice = 0;
+     std::array<std::vector<u64>, NumSlices> keys; ///< label of each timestamp but the last
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_gpu_profiler.cpp
+@@ -41,6 +41,23 @@
+     }
+     pool = std::move(queries);
+     device.resetQueryPool(*pool, 0, NumSlices * SliceQueries);
++    if (export55.dir && instance.GetPhysicalDevice().getFeatures().pipelineStatisticsQuery) {
++        const vk::QueryPoolCreateInfo stats{
++            .queryType=vk::QueryType::ePipelineStatistics,
++            .queryCount=NumSlices*Per55,
++            .pipelineStatistics=vk::QueryPipelineStatisticFlagBits::eInputAssemblyVertices |
++                vk::QueryPipelineStatisticFlagBits::eInputAssemblyPrimitives |
++                vk::QueryPipelineStatisticFlagBits::eVertexShaderInvocations |
++                vk::QueryPipelineStatisticFlagBits::eFragmentShaderInvocations |
++                vk::QueryPipelineStatisticFlagBits::eComputeShaderInvocations,
++        };
++        auto [rc,q]=device.createQueryPoolUnique(stats);
++        if (rc==vk::Result::eSuccess) {
++            statistics55=std::move(q);
++            device.resetQueryPool(*statistics55,0,NumSlices*Per55);
++        }
++    }
++    std::fprintf(stderr,"GOW55 pipelineStatistics=%d workDir=%d\n",int(bool(statistics55)),int(export55.dir!=nullptr));
+     period_ns = instance.GetPhysicalDevice().getProperties().limits.timestampPeriod;
+     for (auto& k : keys) {
+         k.reserve(SliceQueries);
+@@ -57,6 +74,10 @@
+ }
+ void GpuProfiler::Open(Gow49::Work w) {
+     if (used[slice]+2>SliceQueries) {truncated[slice]=true;return;}
++    if (statistics55) {
++        const u32 index=slice*Per55+u32(work[slice].size());
++        scheduler.Record([p=*statistics55,index](vk::CommandBuffer cmd){cmd.beginQuery(p,index,{});});
++    }
+     work[slice].push_back(w);
+     active_pair=true;
+     StampDetail();
+@@ -64,6 +85,10 @@
+ void GpuProfiler::Close() {
+     if (!active_pair) return;
+     StampDetail();
++    if (statistics55) {
++        const u32 index=slice*Per55+u32(work[slice].size())-1;
++        scheduler.Record([p=*statistics55,index](vk::CommandBuffer cmd){cmd.endQuery(p,index);});
++    }
+     active_pair=false;
+ }
+ 
+@@ -85,7 +110,8 @@
+ void GpuProfiler::BeginFrame() {
+     // Sample every 23rd frame. Do not reset a slice until its submission retires.
+     const bool sample = (++frame_counter % 23) == 1;
+-    const bool want_detail=capture && frame_counter%23==12;
++    const bool want_detail=(capture && frame_counter%23==12) ||
++        (!capture && export55.dir && frame_counter%115==12);
+     if (detail && used[slice]) {
+         pending[slice]=true;
+         ticks[slice]=scheduler.CurrentTick();
+@@ -125,7 +151,11 @@
+     }
+     used[slice] = 0;
+     keys[slice].clear();
++    if (statistics55 && !work[slice].empty())
++        device.resetQueryPool(*statistics55,slice*Per55,u32(work[slice].size()));
+     work[slice].clear();
++    if (detail) time55[slice]=std::chrono::duration_cast<std::chrono::microseconds>(
++        std::chrono::steady_clock::now().time_since_epoch()).count();
+     detail_frame[slice]=detail ? frame_counter : 0;
+     truncated[slice]=active_pair=false;
+     pending[slice] = false;
+@@ -150,12 +180,19 @@
+         return;
+     }
+     if (detail_frame[which]) {
+-        if (!report.frames++) report.first=detail_frame[which];
++        std::vector<Gow49::Counters55> counters(count/2);
++        const bool valid=statistics55 && count && device.getQueryPoolResults(
++            *statistics55,which*Per55,count/2,counters.size()*sizeof(Gow49::Counters55),
++            counters.data(),sizeof(Gow49::Counters55),vk::QueryResultFlagBits::e64)==vk::Result::eSuccess;
++        if (capture && !report.frames++) report.first=detail_frame[which];
+         report.last=detail_frame[which];
+         for (u32 j=0;j<count;j+=2) {
+             const auto dt=(stamps[j+1]-stamps[j]) & timestamp_mask;
+-            report.rows[work[which][j/2]].Add(double(dt)*period_ns/1e6);
++            const auto& item=work[which][j/2];
++            if (capture) report.rows[item].Add(double(dt)*period_ns/1e6);
++            export55.add(item,dt,valid?&counters[j/2]:nullptr);
+         }
++        export55.finish(detail_frame[which],period_ns,valid,time55[which]);
+         return;
+     }
+     for (u32 i = 0; i + 1 < count; ++i) {
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.cpp
+@@ -1417,7 +1417,7 @@
+     if (detail49) {
+         const auto* frag49=pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
+         const auto& vert49=pipeline->GetStage(Shader::SwStage::Vertex);
+-        detail49->Open({frag49 ? frag49->pgm_hash : 0,vert49.pgm_hash,state.num_color_attachments,Gow49::Graphics});
++        detail49->Open({frag49 ? frag49->pgm_hash : 0,vert49.pgm_hash,state.num_color_attachments,Gow49::Graphics,state.width,state.height});
+     }
+     scheduler.Record([=, this](vk::CommandBuffer cmdbuf) {
+         const auto draw = [&] {
+@@ -1631,7 +1631,7 @@
+     if (detail49) {
+         const auto* frag49=pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
+         const auto& vert49=pipeline->GetStage(Shader::SwStage::Vertex);
+-        detail49->Open({frag49 ? frag49->pgm_hash : 0,vert49.pgm_hash,state.num_color_attachments,Gow49::Indirect});
++        detail49->Open({frag49 ? frag49->pgm_hash : 0,vert49.pgm_hash,state.num_color_attachments,Gow49::Indirect,state.width,state.height});
+     }
+     scheduler.Record([=, this](vk::CommandBuffer cmdbuf) {
+         predication.BeginDraw(cmdbuf, zpass_query, pred.predicated, predicate_state);
+@@ -1744,7 +1744,9 @@
+     const bool bind_compute = scheduler.NeedGowCompute(handle,
+         cs.pgm_hash == 0x3961879c && bound_images.empty() && !probe17.trace && !FrameCapture::Active());
+     auto* detail49 = GpuProfiler::Detail();
+-    if (detail49) detail49->Open({cs.pgm_hash,0,0,Gow49::Compute});
++    if (detail49) detail49->Open({cs.pgm_hash,0,0,Gow49::Compute,0,0,
++        u32(cs_program.num_thread_x.full),u32(cs_program.num_thread_y.full),u32(cs_program.num_thread_z.full),
++        dim_x,dim_y,dim_z});
+     scheduler.Record([=, this](vk::CommandBuffer cmdbuf) {
+         if (bind_compute) cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, handle);
+         predication.BeginDraw(cmdbuf, std::nullopt, pred.predicated, predicate_state);
+@@ -1816,7 +1818,8 @@
+     const u64 args_offset = base;
+     const auto predicate_state = predication.CapturePredicate();
+     auto* detail49 = GpuProfiler::Detail();
+-    if (detail49) detail49->Open({pipeline->GetStage(Shader::SwStage::Compute).pgm_hash,0,0,Gow49::ComputeIndirect});
++    if (detail49) detail49->Open({pipeline->GetStage(Shader::SwStage::Compute).pgm_hash,0,0,Gow49::ComputeIndirect,0,0,
++        u32(CsRegs().num_thread_x.full),u32(CsRegs().num_thread_y.full),u32(CsRegs().num_thread_z.full)});
+     scheduler.Record([=, this](vk::CommandBuffer cmdbuf) {
+         cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, handle);
+         predication.BeginDraw(cmdbuf, std::nullopt, pred.predicated, predicate_state);
+--- a/gpu/shadps4/video_core/buffer_cache/buffer_cache.cpp
++++ b/gpu/shadps4/video_core/buffer_cache/buffer_cache.cpp
+@@ -2,6 +2,7 @@
+ // SPDX-License-Identifier: GPL-2.0-or-later
+ 
+ #include <chrono>
++#include "gow55_epoch.h"
+ #include <thread>
+ #include <atomic>
+ #include <cstdio>
+@@ -79,6 +80,7 @@
+     std::array<Ticket, Count> tickets{};
+     std::deque<VAddr> pending;
+     std::atomic<u64> epoch{1};
++    Gow55Epoch hdr55;
+     unsigned cursor{}, issued{}, used{};
+     u64 cooldown{};
+     bool split{}, speculative{}, async_fault{};
+@@ -399,6 +401,7 @@
+     }
+     if (early && !fault) {
+         early->epoch.fetch_add(1, std::memory_order_release);
++        early->hdr55.touch(device_addr,size);
+         GowGraphicsLog::invalid54.fetch_add(1, std::memory_order_relaxed);
+     }
+     static const u64 window = [] {
+@@ -659,7 +662,7 @@
+         h.hdr_tagged = false;
+         const auto addr = h.hdr_addr;
+         const auto frame = Gow3Stats::gpu_frames.load(std::memory_order_relaxed);
+-        const auto epoch = h.epoch.load(std::memory_order_acquire);
++        const auto epoch = h.hdr55.token(addr);
+         const auto ticket = h.previous_tick;
+         // Alternate two disjoint, cache-line-separated slots. Submit the
+         // current copy before waiting on the previous one. Both slots are in
+@@ -700,7 +703,7 @@
+         bool reused = false;
+         bool attempted54 = false;
+         if (candidate &&
+-            epoch == h.epoch.load(std::memory_order_acquire)) {
++            epoch == h.hdr55.token(addr)) {
+             attempted54 = true;
+             h.storage.Invalidate(old_offset, 16);
+             reused = memory->TryWriteBacking(dst, h.storage.mapped_data.data() + old_offset, 16);
+@@ -1016,6 +1019,7 @@
+ void BufferCache::MapMemory(VAddr addr, u64 size) {
+     if (early) {
+         early->epoch.fetch_add(1, std::memory_order_release);
++        early->hdr55.touch(addr,size);
+         GowGraphicsLog::map54.fetch_add(1, std::memory_order_relaxed);
+     }
+     memory_tracker->MarkRegionAsCpuModified(addr, size);
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_graphics_pipeline.cpp
+@@ -414,16 +414,30 @@
+ 
+     const auto* fragment = infos[u32(Shader::SwStage::Fragment)];
+     const u64 ps_hash = fragment ? fragment->pgm_hash : 0;
+-    const bool material = ps_hash == 0xd4eee789 || ps_hash == 0xc34f87d7 ||
+-        ps_hash == 0x3b5bb927 || ps_hash == 0xad7f16ea || ps_hash == 0xf50915d7 ||
+-        ps_hash == 0x9775f639;
++    // Match both stages and the attachment layout. Exclude the old material list.
+     const auto* vertex = infos[u32(Shader::SwStage::Vertex)];
+     const u64 vs_hash = vertex ? vertex->pgm_hash : 0;
++    const bool flat55 = key.num_color_attachments == 1 && ps_hash == 0xf98b9d0a &&
++        vs_hash == 0x7beef78d && !attachments[0].blendEnable;
+     const bool selected_pair =
+-        (vs_hash == 0x6183e5d0 && (ps_hash == 0xc313f335 || ps_hash == 0xaeb06794)) ||
+-        (vs_hash == 0x02cd57bb && (ps_hash == 0xe0e41f5d || ps_hash == 0x22304504)) ||
+-        (vs_hash == 0xf9f6e0ee && ps_hash == 0x4d59bde3) ||
+-        (vs_hash == 0xe9c859f0 && ps_hash == 0xf2da155f);
++        (ps_hash == 0x0636fecd && vs_hash == 0x41a05242) ||
++        (ps_hash == 0x0c0821f3 && vs_hash == 0x41a05242) ||
++        (ps_hash == 0x3fc2e8e7 && vs_hash == 0x41a05242) ||
++        (ps_hash == 0x47a2553a && vs_hash == 0x41a05242) ||
++        (ps_hash == 0x5cadb8bf && vs_hash == 0x41a05242) ||
++        (ps_hash == 0x62e900cc && vs_hash == 0x719ac81d) ||
++        (ps_hash == 0x6dfae2f0 && vs_hash == 0x41a05242) ||
++        (ps_hash == 0x74ee7cd0 && vs_hash == 0x41a05242) ||
++        (ps_hash == 0x9ba4b2a3 && vs_hash == 0x719ac81d) ||
++        (ps_hash == 0xa8f70e3b && vs_hash == 0x719ac81d) ||
++        (ps_hash == 0xa9edd531 && vs_hash == 0x41a05242) ||
++        (ps_hash == 0xb2db1629 && vs_hash == 0x2928a54d) ||
++        (ps_hash == 0xbe9dcbe1 && vs_hash == 0x719ac81d) ||
++        (ps_hash == 0xe55d6ae0 && vs_hash == 0x2928a54d) ||
++        (ps_hash == 0xf3401786 && vs_hash == 0x41a05242) ||
++        (ps_hash == 0xf4fcbb5a && vs_hash == 0x719ac81d) ||
++        (ps_hash == 0xf6531655 && vs_hash == 0x41a05242) ||
++        (ps_hash == 0xffa1cb1e && vs_hash == 0x719ac81d);
+     const bool matching = selected_pair && key.num_color_attachments == 5 &&
+         pipeline_rendering_ci.depthAttachmentFormat == vk::Format::eD32SfloatS8Uint &&
+         color_formats[0] == vk::Format::eR8G8B8A8Unorm &&
+@@ -433,7 +447,7 @@
+         color_formats[4] == vk::Format::eR16G16Sfloat &&
+         !attachments[0].blendEnable && !attachments[1].blendEnable &&
+         !attachments[2].blendEnable && !attachments[3].blendEnable && !attachments[4].blendEnable;
+-    const bool coarse = instance.GowMaterialVrs() && (material || matching) && key.num_color_attachments == 5 &&
++    const bool coarse = instance.GowMaterialVrs() && (flat55 || matching) &&
+         sdata.multisampling.rasterizationSamples == vk::SampleCountFlagBits::e1 &&
+         !sdata.multisampling.sampleShadingEnable && !needs_square_pass;
+     vk::PipelineFragmentShadingRateStateCreateInfoKHR shading{};
+@@ -460,7 +474,7 @@
+ 
+     const auto binary_directory = Common::FS::GetUserPath(Common::FS::PathType::CacheDir) /
+         Common::ElfInfo::Instance().GameSerial() /
+-        (coarse ? "pipeline-binaries-2x2" : "pipeline-binaries");
++        (coarse ? "pipeline-binaries-pairs55-2x2" : "pipeline-binaries");
+     auto [pipeline_result, pipe] =
+         CreateCachedGraphicsPipeline(device, pipeline_cache, pipeline_info, key,
+                                      instance.GetPipelineBinaryGlobalKey(), binary_directory);
+@@ -472,15 +486,9 @@
+         pipeline_result = retry_result;
+         pipe = std::move(retry_pipe);
+     } else if (coarse) {
+-        if (matching) {
+-            static std::atomic<unsigned> expanded{};
+-            if (expanded.fetch_add(1,std::memory_order_relaxed) < 24)
+-                std::fprintf(stderr,"GOW45 VRS extra ps=%llx vs=%llx\n",
+-                             (unsigned long long)ps_hash,(unsigned long long)vs_hash);
+-        }
+         static std::atomic<unsigned> reported{};
+         if (reported.fetch_add(1, std::memory_order_relaxed) < 16)
+-            std::fprintf(stderr, "GOW2018 VRS 2x2 material ps=%llx\n", (unsigned long long)ps_hash);
++            std::fprintf(stderr, "GOW55 VRS 2x2 selective ps=%llx\n", (unsigned long long)ps_hash);
+     }
+     ASSERT_MSG(pipeline_result == vk::Result::eSuccess, "Failed to create graphics pipeline: {}",
+                vk::to_string(pipeline_result));

@@ -51,10 +51,10 @@ void PopulateDispatch(const DispatchParams& p) {
     g_vk.graphics_qf = p.graphics_qf;
 
     auto inst_proc = [&](const char* name) -> PFN_vkVoidFunction {
-        return vkGetInstanceProcAddr(g_vk.instance, name);
+        return VULKAN_HPP_DEFAULT_DISPATCHER.vkGetInstanceProcAddr(g_vk.instance, name);
     };
     auto dev_proc = [&](const char* name) -> PFN_vkVoidFunction {
-        return vkGetDeviceProcAddr(g_vk.device, name);
+        return VULKAN_HPP_DEFAULT_DISPATCHER.vkGetDeviceProcAddr(g_vk.device, name);
     };
 
 #define LOAD_INST(field) \

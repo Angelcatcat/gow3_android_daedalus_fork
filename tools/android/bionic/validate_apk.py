@@ -21,8 +21,8 @@ def validate_payload(payload, expected_hash):
             if name.startswith('rootfs/') or Path(name).name.lower() in {
                     'eboot.bin','eboot.elf','boot-linked.bin','content.bin','patches.bin','lossless.dll'}:
                 raise ValueError(f'Unexpected game/glibc content: {name}')
-            if any('lsfg' in part.lower() for part in Path(name).parts):
-                raise ValueError(f'Removed frame-generation component in runtime: {name}')
+            if Path(name).name.lower() == 'liblsfg-gow3.so':
+                raise ValueError(f'Obsolete glibc frame-generation component in runtime: {name}')
             if name.endswith('.pkg'):
                 raise ValueError('Player PKG must never be packaged')
         required = ['runtime-manifest.json','gow3port/run-bionic.sh',

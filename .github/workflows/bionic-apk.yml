@@ -2,7 +2,7 @@ name: Daedalus Fork Bionic APK
 
 on:
   push:
-    branches: [android, experimental-bionic]
+    branches: [android, experimental-bionic, main]
   workflow_dispatch:
 
 permissions:
@@ -14,12 +14,17 @@ concurrency:
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/android' || github.ref == 'refs/heads/experimental-bionic'
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/android' || github.ref == 'refs/heads/experimental-bionic' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:
       GOW3_JOBS: '2'
       GOW3_BUILD_TOOLS: '36.0.0'
+      GOW3_BIONIC_LSFG: '1'
+      GOW3_BIONIC_NPU_FSR: '1'
+      # Optional Scheme A private inputs (pass via GitHub Actions Secrets/Vars):
+      GOW3_QAIRT_ROOT: ${{ vars.GOW3_QAIRT_ROOT }}
+      GOW3_QNN_BUNDLE_DIR: ${{ vars.GOW3_QNN_BUNDLE_DIR }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -65,6 +70,21 @@ jobs:
         run: |
           bash tools/android/bionic/build_deps.sh
           bash tools/android/bionic/build_gpu.sh --configure-only
+      - name: Download optional private QNN bundle and QAIRT headers (Scheme A)
+        if: ${{ env.QNN_BUNDLE_URL != '' }}
+        env:
+          QNN_BUNDLE_URL: ${{ secrets.GOW3_QNN_BUNDLE_URL }}
+          QAIRT_HEADERS_URL: ${{ secrets.GOW3_QAIRT_HEADERS_URL }}
+        run: |
+          mkdir -p .local-deps/android/qnn-bundle .local-deps/android/qairt
+          curl -fsSL "$QNN_BUNDLE_URL" -o "$RUNNER_TEMP/qnn-bundle.tar.gz"
+          tar -xzf "$RUNNER_TEMP/qnn-bundle.tar.gz" -C .local-deps/android/qnn-bundle
+          echo "GOW3_QNN_BUNDLE_DIR=$PWD/.local-deps/android/qnn-bundle" >> "$GITHUB_ENV"
+          if [ -n "$QAIRT_HEADERS_URL" ]; then
+            curl -fsSL "$QAIRT_HEADERS_URL" -o "$RUNNER_TEMP/qairt-headers.tar.gz"
+            tar -xzf "$RUNNER_TEMP/qairt-headers.tar.gz" -C .local-deps/android/qairt
+            echo "GOW3_QAIRT_ROOT=$PWD/.local-deps/android/qairt" >> "$GITHUB_ENV"
+          fi
       - name: Build and validate CPU, GPU and native runtime
         shell: bash -el {0}
         run: bash tools/android/bionic/build_runtime.sh

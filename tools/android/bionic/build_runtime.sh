@@ -43,3 +43,20 @@ if [[ -n ${GOW3_BIONIC_DRIVER_ZIP:-} ]]; then args=(--archive "$GOW3_BIONIC_DRIV
 python3 tools/android/bionic/stage_driver.py "${args[@]}" --output "$out/drivers/gen8"
 
 python3 tools/android/bionic/stage_driver.py --manifest tools/android/bionic/driver-adreno7xx.json --output "$out/drivers/adreno7xx"
+
+if [[ ${GOW3_BIONIC_LSFG:-1} == 1 ]]; then
+    bash tools/android/bionic/build_lsfg.sh
+fi
+
+# Optional Scheme A: build libgow3_qnn_adapter.so directly into the APK runtime
+# when GOW3_QAIRT_ROOT points to your local Qualcomm QAIRT SDK (containing include/QNN).
+if [[ -n ${GOW3_QAIRT_ROOT:-} ]]; then
+    qnn_inc="$GOW3_QAIRT_ROOT/include/QNN"
+    [[ -d $qnn_inc ]] || { echo "Missing QAIRT headers at $qnn_inc" >&2; exit 2; }
+    mkdir -p "$out/qnn"
+    "$llvm/bin/aarch64-linux-android$api-clang++" \
+        -std=c++17 -O2 -fPIC -shared -I"$qnn_inc" \
+        tools/android/qnn_adapter/gow3_qnn_adapter.cpp \
+        -ldl -llog -o "$out/qnn/libgow3_qnn_adapter.so"
+    echo "Built QNN adapter: $out/qnn/libgow3_qnn_adapter.so"
+fi

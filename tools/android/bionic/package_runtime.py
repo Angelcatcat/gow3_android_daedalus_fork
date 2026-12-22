@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -33,6 +34,20 @@ def main():
             (runtime/directory).mkdir(parents=True)
             for name in names:shutil.copy2(source/directory/name,runtime/directory/name)
         shutil.copytree(source/'drivers',runtime/'drivers',ignore=shutil.ignore_patterns('.*'))
+        lsfg_src = source/'lsfg'
+        if lsfg_src.is_dir():
+            shutil.copytree(lsfg_src, runtime/'lsfg', ignore=shutil.ignore_patterns('.*'))
+        # Optional Scheme A: bundle compiled QNN adapter and/or private QNN runtime + model pack.
+        qnn_dst = runtime/'qnn'
+        qnn_bundle = os.environ.get('GOW3_QNN_BUNDLE_DIR', '').strip()
+        if qnn_bundle:
+            bundle_path = Path(qnn_bundle)
+            if not bundle_path.is_dir():
+                raise FileNotFoundError(f'GOW3_QNN_BUNDLE_DIR not found: {bundle_path}')
+            shutil.copytree(bundle_path, qnn_dst, dirs_exist_ok=True, ignore=shutil.ignore_patterns('.*'))
+        qnn_built = source/'qnn'
+        if qnn_built.is_dir():
+            shutil.copytree(qnn_built, qnn_dst, dirs_exist_ok=True, ignore=shutil.ignore_patterns('.*'))
         # Reproducible Android Python install; keep stdlib modules, not build/test/development files.
         python = runtime/'python'
         (python/'bin').mkdir(parents=True)
@@ -69,8 +84,12 @@ def main():
         jni.mkdir(parents=True,exist_ok=True)
         shutil.copy2(runtime/'lib/libgow3present.so',jni/'libgow3present.so')
         manifest={'schema':1,'runtime_backend':'bionic','application_id':'com.gow3.android.bionic',
-                  'java_package':'ro.cobrabm.fexdroid','runtime_name':'daedalus-gow3-bionic-2.1.6-r4',
-                  'version':'2.1.6-daedalus.4-bionic','min_api':30,
+                  'java_package':'ro.cobrabm.fexdroid','runtime_name':'daedalus-gow3-bionic-3.0.0-npu-lsfg',
+                  'version':'3.0.0-daedalus-bionic','min_api':30,
+                  'lsfg_bundled': (runtime/'lsfg/liblsfg-vk.so').is_file(),
+                  'qnn_bundled': (runtime/'qnn').is_dir() and any((runtime/'qnn').iterdir()),
+                  'qnn_adapter_bundled': (runtime/'qnn/libgow3_qnn_adapter.so').is_file(),
+                  'npu_fsr_backend': 'qnn-htp-v79-v81-dlopen',
                   'driver':json.loads((ROOT/'tools/android/bionic/driver.json').read_text()),
                   'adreno7xx_driver':json.loads((ROOT/'tools/android/bionic/driver-adreno7xx.json').read_text())}
         (stage/'runtime-manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')

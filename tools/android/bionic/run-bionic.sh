@@ -22,7 +22,42 @@ case "$turnip" in
  gen8|adreno7xx|system|custom) ;;
  *) echo "Invalid Bionic driver selection: $turnip" >&2; exit 2 ;;
 esac
-unset VK_DRIVER_FILES VK_ICD_FILENAMES VK_LAYER_PATH GOW3_LSFG LSFG_CONFIG GOW3_LSFG_STATE_FILE GOW3_LSFG_LIB
+unset VK_DRIVER_FILES VK_ICD_FILENAMES VK_LAYER_PATH GOW3_LSFG LSFG_CONFIG GOW3_LSFG_STATE_FILE GOW3_LSFG_LIB DISABLE_LSFG
+# Configure Lossless Scaling (lsfg-vk) implicit Vulkan layer when enabled and assets exist.
+lsfg_enabled=$(setting lsfg_enabled)
+lsfg_mult=$(setting lsfg_multiplier)
+lsfg_flow=$(setting lsfg_flow_scale)
+lsfg_hdr=$(setting lsfg_hdr)
+lsfg_dll=$(setting lsfg_dll)
+[ -n "$lsfg_dll" ] || lsfg_dll="$base/Lossless.dll"
+case "$lsfg_mult" in 2|3|4) ;; *) lsfg_mult=2 ;; esac
+case "$lsfg_flow" in 0.25|0.5|0.75|1|1.0) ;; *) lsfg_flow=1.0 ;; esac
+case "$lsfg_hdr" in 0|1) ;; *) lsfg_hdr=0 ;; esac
+if [ "${lsfg_enabled:-0}" = "1" ] && [ -f "$runtime/lsfg/liblsfg-vk.so" ] && [ -f "$runtime/lsfg/VkLayer_LS_frame_generation.json" ] && [ -f "$lsfg_dll" ]; then
+    lsfg_cfg="$base/tmp/lsfg.toml"
+    cat > "$lsfg_cfg" <<EOF
+version = 1
+[global]
+dll = "$lsfg_dll"
+[[game]]
+exe = "gow3-probe"
+multiplier = $lsfg_mult
+flow_scale = $lsfg_flow
+hdr_mode = $([ "$lsfg_hdr" = "1" ] && echo true || echo false)
+EOF
+    export VK_LAYER_PATH="$runtime/lsfg"
+    export LSFG_CONFIG="$lsfg_cfg"
+    export GOW3_LSFG=1
+    export GOW3_LSFG_LIB="$runtime/lsfg/liblsfg-vk.so"
+    echo "Bionic LSFG enabled: multiplier=${lsfg_mult}x flow=${lsfg_flow} hdr=${lsfg_hdr}"
+else
+    echo "Bionic LSFG inactive: enabled=${lsfg_enabled:-0} layer=$([ -f "$runtime/lsfg/liblsfg-vk.so" ] && echo ok || echo missing) dll=$([ -f "$lsfg_dll" ] && echo ok || echo missing)"
+fi
+# Export Qualcomm QNN/QAIRT runtime directory for Hexagon HTP (v79/v81) NPU FSR when present.
+if [ -d "$runtime/qnn" ]; then
+    export GOW3_QNN_DIR="$runtime/qnn"
+    export ADSP_LIBRARY_PATH="$runtime/qnn${ADSP_LIBRARY_PATH:+:$ADSP_LIBRARY_PATH}"
+fi
 if [ "$turnip" = gen8 ] || [ "$turnip" = adreno7xx ]; then
  export GOW3_VULKAN_DRIVER="$runtime/drivers/$turnip/libvulkan_freedreno.so"
  [ -f "$GOW3_VULKAN_DRIVER" ] || { echo "Bundled $turnip driver is missing" >&2; exit 2; }
@@ -73,9 +108,10 @@ mem_kb=$(awk '/^MemTotal:/{print $2}' /proc/meminfo 2>/dev/null || true)
 # Select game rendering resolution directly.
 export GOW3_ANDROID_PORT=1
 unset GOW3_ANDROID_FSR_FIXED_OUTPUT GOW3_RENDER_RES GOW3_PATCH_INPUT_RES
-export GOW3_UPSCALER=none
-export GOW3_FSR1=0
-export GOW3_RCAS=0
+configured_upscaler=$(setting upscaler)
+export GOW3_UPSCALER="${configured_upscaler:-fsr4_npu}"
+export GOW3_FSR1="$(setting fsr1)"
+export GOW3_RCAS="$(setting rcas)"
 eval "$("$python" "$base/scripts/launch_env.py" --game "$game" --config "$GOW3_CONFIG" --state "$out/graphics_state.json" --shell)"
 # Report what will actually be patched into the verified CUSA01715 eboot, not
 # merely the preset selected by the UI. scripts/patches.py checks the signature
@@ -99,6 +135,18 @@ printf '%s\n' "{\"title_id\":\"${GOW3_GAME_TITLE:-unknown}\",\"app_version\":\"$
 
 
 cd "$base"
-echo "Bionic: driver=$turnip chip=$chip; starting God of War III"
+echo "Bionic: driver=$turnip chip=$chip upscaler=${GOW3_UPSCALER:-none} lsfg=${GOW3_LSFG:-0}; starting God of War III"
+set +e
 "$probe" "$out/boot-linked.bin" --content-profile "$out/content.bin" --patches "$out/patches.bin" \
  --app0 "$game" --user "$base/user" --timeout "${GOW3_TIMEOUT:-0}"
+rc=$?
+set -e
+# Match kLsfgFailureExitCode = 46 in vk_swapchain.cpp: retry once cleanly without LSFG.
+if [ "$rc" -eq 46 ] && [ "${GOW3_LSFG:-0}" = "1" ]; then
+    echo "Bionic: lsfg-vk failed (exit 46); retrying once with DISABLE_LSFG=1" >&2
+    unset VK_LAYER_PATH LSFG_CONFIG GOW3_LSFG GOW3_LSFG_LIB
+    export DISABLE_LSFG=1
+    exec "$probe" "$out/boot-linked.bin" --content-profile "$out/content.bin" --patches "$out/patches.bin" \
+     --app0 "$game" --user "$base/user" --timeout "${GOW3_TIMEOUT:-0}"
+fi
+exit "$rc"

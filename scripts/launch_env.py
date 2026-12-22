@@ -58,17 +58,24 @@ def derive(game, config, state_path, env):
     if android_port and 'frames_queued' not in ini:
         graphics_options.write_keys(config, {'frames_queued': '2'})
         ini = graphics_options.read_ini(config)
-    if android_port and ini.get('upscaler') != 'off':
+    requested_upscaler = ini.get('upscaler', 'off')
+    allowed_android_upscalers = {'off', 'fsr3', 'fsr4', 'fsr411', 'fsr4_npu'}
+    if android_port and requested_upscaler not in allowed_android_upscalers:
         graphics_options.write_keys(config, {'upscaler': 'off', 'preset': '0',
                                              'fsr1': '0', 'rcas': '0'})
         ini = graphics_options.read_ini(config)
+        requested_upscaler = 'off'
     updates = dict(graphics_options.environment(graphics))
     if android_port:
-        # Off in the guest Vulkan core, not merely hidden from the Android UI.
-        updates['GOW3_UPSCALER'] = 'none'
-        updates['GOW3_FSR1'] = '0'
-        updates['GOW3_RCAS'] = '0'
-        updates['GOW3_UPSCALER_SOURCE'] = 'disabled-android'
+        if requested_upscaler == 'off':
+            updates['GOW3_UPSCALER'] = 'none'
+            updates['GOW3_FSR1'] = '0'
+            updates['GOW3_RCAS'] = '0'
+            updates['GOW3_UPSCALER_SOURCE'] = 'disabled-android'
+        else:
+            updates['GOW3_UPSCALER'] = requested_upscaler
+            updates['GOW3_RCAS'] = ini.get('rcas', '1')
+            updates['GOW3_UPSCALER_SOURCE'] = 'android-user-config'
         updates['GOW3_RESOLUTION_STATUS'] = 'native-game-patch'
     elif 'GOW3_UPSCALER' not in env:
         updates['GOW3_UPSCALER'] = 'none'

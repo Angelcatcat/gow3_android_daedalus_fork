@@ -1,0 +1,318 @@
+--- a/gpu/shadps4/video_core/texture_cache/image.h
++++ b/gpu/shadps4/video_core/texture_cache/image.h
+@@ -128,6 +128,7 @@
+         depth_uid = {};
+     }
+ 
++    void EnsureView54(vk::Format fmt);
+     ImageView& FindView(const ImageViewInfo& view_info, bool ensure_guest_samples = true);
+ 
+     using Barriers = boost::container::small_vector<vk::ImageMemoryBarrier2, 32>;
+--- a/gpu/shadps4/video_core/texture_cache/image.cpp
++++ b/gpu/shadps4/video_core/texture_cache/image.cpp
+@@ -4,6 +4,9 @@
+ #include "gow3_toggles.h"
+ #include <ranges>
+ #include <cstdio>
++#include <cstdlib>
++#include <iterator>
++#include <string_view>
+ #include "common/assert.h"
+ #include "video_core/renderer_vulkan/liverpool_to_vk.h"
+ #include "video_core/renderer_vulkan/vk_instance.h"
+@@ -103,6 +106,94 @@
+     }
+ }
+ 
++namespace {
++// Static lifetime: UniqueImage also retains the create info for sample changes.
++// Only same-size color views. R64 atomics and RGB9E5 require migration.
++using F54 = vk::Format;
++static constexpr F54 views32[] = {
++    F54::eR8G8B8A8Unorm, F54::eR8G8B8A8Srgb, F54::eR8G8B8A8Snorm,
++    F54::eR8G8B8A8Uint, F54::eR8G8B8A8Sint, F54::eB8G8R8A8Unorm,
++    F54::eB8G8R8A8Srgb, F54::eA2B10G10R10UnormPack32, F54::eA2B10G10R10UintPack32,
++    F54::eA2R10G10B10UnormPack32, F54::eB10G11R11UfloatPack32,
++    F54::eR16G16Sfloat, F54::eR16G16Unorm, F54::eR16G16Snorm,
++    F54::eR16G16Uint, F54::eR16G16Sint, F54::eR32Sfloat, F54::eR32Uint, F54::eR32Sint,
++};
++static constexpr F54 views64[] = {
++    F54::eR16G16B16A16Sfloat, F54::eR16G16B16A16Unorm, F54::eR16G16B16A16Snorm,
++    F54::eR16G16B16A16Uint, F54::eR16G16B16A16Sint,
++    F54::eR32G32Sfloat, F54::eR32G32Uint, F54::eR32G32Sint,
++};
++static const vk::ImageFormatListCreateInfo list32{
++    .viewFormatCount = u32(std::size(views32)), .pViewFormats = views32};
++static const vk::ImageFormatListCreateInfo list64{
++    .viewFormatCount = u32(std::size(views64)), .pViewFormats = views64};
++
++const void* List54(const Vulkan::Instance& instance, const vk::ImageCreateInfo& ci) {
++    if (ci.extent.width != 1280 || ci.extent.height != 720 || ci.extent.depth != 1 ||
++        ci.arrayLayers != 1 || ci.mipLevels != 1 || ci.samples != vk::SampleCountFlagBits::e1 ||
++        ci.imageType != vk::ImageType::e2D || ci.tiling != vk::ImageTiling::eOptimal ||
++        !(ci.usage & vk::ImageUsageFlagBits::eColorAttachment) ||
++        !(ci.flags & vk::ImageCreateFlagBits::eMutableFormat) ||
++        instance.ApiVersion() < VK_API_VERSION_1_2 ||
++        instance.GetModelName().find("840") == std::string_view::npos ||
++        instance.GetModelName().find("Turnip") == std::string_view::npos)
++        return nullptr;
++    static const bool active = std::getenv("GOW2018_UBWC54") != nullptr;
++    if (!active) return nullptr;
++    switch (ci.format) {
++    case F54::eR8G8B8A8Unorm:
++    case F54::eA2B10G10R10UnormPack32:
++    case F54::eR16G16Sfloat: return &list32;
++    case F54::eR16G16B16A16Sfloat: return &list64;
++    default: return nullptr;
++    }
++}
++} // namespace
++
++void Image::EnsureView54(vk::Format fmt) {
++    if (!backing || fmt == F54::eUndefined) return;
++    const auto* chain = backing->image.image_ci.pNext;
++    if (chain != &list32 && chain != &list64) return;
++    const auto& list = chain == &list32 ? list32 : list64;
++    for (u32 i = 0; i < list.viewFormatCount; ++i)
++        if (list.pViewFormats[i] == fmt) return;
++
++    runtime->BeforeImageAccess();
++    auto& scheduler = runtime->GetScheduler();
++    scheduler.EndRendering();
++    runtime->FlushBarriers();
++    auto* old = backing;
++    auto ci = old->image.image_ci;
++    ci.pNext = nullptr;
++    auto& next = backing_images.emplace_back();
++    next.image = UniqueImage{old->image.device, old->image.allocator};
++    next.image.Create(ci);
++    next.num_samples = old->num_samples;
++    old->num_samples = 0; // Keep in-flight views alive, never select the retired backing again.
++    const auto state = old->state;
++    if (state.layout != vk::ImageLayout::eUndefined) {
++        runtime->Transit(this, vk::ImageLayout::eTransferSrcOptimal,
++                         vk::PipelineStageFlagBits2::eCopy, vk::AccessFlagBits2::eTransferRead);
++        backing = &next;
++        runtime->Transit(this, vk::ImageLayout::eTransferDstOptimal,
++                         vk::PipelineStageFlagBits2::eCopy, vk::AccessFlagBits2::eTransferWrite);
++        runtime->FlushBarriers();
++        const vk::ImageSubresourceLayers sub{.aspectMask = vk::ImageAspectFlagBits::eColor,
++                                              .layerCount = 1};
++        const vk::ImageCopy region{.srcSubresource = sub, .dstSubresource = sub, .extent = ci.extent};
++        scheduler.Record([src = old->image.image, dst = GetImage(), region](vk::CommandBuffer cmd) {
++            cmd.copyImage(src, vk::ImageLayout::eTransferSrcOptimal, dst,
++                          vk::ImageLayout::eTransferDstOptimal, region);
++        });
++        runtime->Transit(this, state.layout, state.pl_stage, state.access_mask);
++        runtime->FlushBarriers();
++    } else {
++        backing = &next;
++    }
++    if (binding.is_bound) binding.needs_rebind = 1;
++    std::fprintf(stderr, "GOW54 unrestricted fallback base=%u view=%u\n", unsigned(ci.format), unsigned(fmt));
++}
++
+ void UniqueImage::Create(const vk::ImageCreateInfo& image_ci) {
+     this->image_ci = image_ci;
+     ASSERT(!image);
+@@ -115,11 +206,18 @@
+         .pUserData = nullptr,
+     };
+ 
+-    const VkImageCreateInfo image_ci_unsafe = static_cast<VkImageCreateInfo>(image_ci);
++    VkImageCreateInfo image_ci_unsafe = static_cast<VkImageCreateInfo>(image_ci);
+     VkImage unsafe_image{};
+     VmaAllocationInfo alloc_info{};
+     VkResult result = vmaCreateImage(allocator, &image_ci_unsafe, &alloc_ci, &unsafe_image,
+                                      &allocation, &alloc_info);
++    if (result != VK_SUCCESS && (image_ci.pNext == &list32 || image_ci.pNext == &list64)) {
++        this->image_ci.pNext = nullptr;
++        image_ci_unsafe.pNext = nullptr;
++        std::fprintf(stderr, "GOW54 format list retry result=%d\n", int(result));
++        result = vmaCreateImage(allocator, &image_ci_unsafe, &alloc_ci, &unsafe_image,
++                                &allocation, &alloc_info);
++    }
+     if (result == VK_ERROR_OUT_OF_DEVICE_MEMORY) {
+         // A new pooled block may exceed the reported budget even when a
+         // single exact-size allocation fits. Try once without growing the pool.
+@@ -204,7 +302,7 @@
+                             ? image_format_properties.value.imageFormatProperties.sampleCounts
+                             : vk::SampleCountFlagBits::e1;
+ 
+-    const vk::ImageCreateInfo image_ci = {
++    vk::ImageCreateInfo image_ci = {
+         .flags = flags,
+         .imageType = ConvertImageType(info.type),
+         .format = supported_format,
+@@ -224,6 +322,8 @@
+     backing = &backing_images.emplace_back();
+     backing->num_samples = info.num_samples;
+     backing->image = UniqueImage{instance.GetDevice(), instance.GetAllocator()};
++    if (!info.props.is_block && !info.props.is_depth && info.num_samples == 1)
++        image_ci.pNext = List54(instance, image_ci);
+     backing->image.Create(image_ci);
+ 
+     Vulkan::SetObjectName(instance.GetDevice(), GetImage(),
+@@ -249,6 +349,7 @@
+         const auto view_id = backing->image_view_ids[backing->last_view];
+         return (*slot_image_views)[view_id];
+     }
++    EnsureView54(view_info.format);
+     const auto view_id = slot_image_views->insert(runtime->GetInstance(), view_info, *this);
+     backing->image_view_infos.emplace_back(view_info);
+     backing->image_view_ids.emplace_back(view_id);
+--- a/gpu/shadps4/video_core/renderer_vulkan/vk_runtime.cpp
++++ b/gpu/shadps4/video_core/renderer_vulkan/vk_runtime.cpp
+@@ -733,6 +733,7 @@
+                                 &VideoCore::Image::BackingImage::num_samples);
+     if (it == backing_images.end()) {
+         auto new_image_ci = backing->image.image_ci;
++        new_image_ci.pNext = nullptr; // Alternate sample counts use the original unrestricted policy.
+         new_image_ci.samples = LiverpoolToVK::NumSamples(num_samples, image->supported_samples);
+ 
+         new_backing = &backing_images.emplace_back();
+--- a/gpu/shadps4/video_core/texture_cache/texture_cache.cpp
++++ b/gpu/shadps4/video_core/texture_cache/texture_cache.cpp
+@@ -1046,6 +1046,7 @@
+         cached.needs_native == desc.needs_native && cached.levels == info.resources.levels && cached.layers == info.resources.layers &&
+         !Gow3Toggle::Disabled(Gow3Toggle::FindImageCache)) {
+         Image& image = slot_images[cached.image_id];
++        if (image.backing && image.backing->image.image_ci.pNext) image.EnsureView54(desc.view_info.format);
+         image.tick_accessed_last = scheduler.CurrentTick();
+         TouchImage(image);
+         if (cached.view_mip > 0) {
+@@ -1162,6 +1163,7 @@
+     }
+ 
+     Image& image = slot_images[image_id];
++    if (image.backing && image.backing->image.image_ci.pNext) image.EnsureView54(desc.view_info.format);
+     image.tick_accessed_last = scheduler.CurrentTick();
+     TouchImage(image);
+ 
+--- a/gpu/shadps4/video_core/gow_graphics_log.h
++++ b/gpu/shadps4/video_core/gow_graphics_log.h
+@@ -7,6 +7,8 @@
+ 
+ namespace GowGraphicsLog {
+ // Only manual captures. Synchronize with the probe before it closes passes.txt.
++inline std::atomic<unsigned> map54{}, invalid54{}, extend54{};
++inline std::atomic<unsigned> hdr_reason[7]{};
+ inline std::atomic<bool> rbActive{};
+ inline std::mutex rbLock;
+ inline std::FILE* rbFile{};
+@@ -132,6 +134,11 @@
+     fprintf(stderr, "GOW2018 balanced: id=%u ready=%u offset=%u sparse=%u refresh=%u reusedPages=%u\n",
+             n, balancedReady.exchange(0), balancedOffset.exchange(0), balancedSparse.exchange(0),
+             balancedRefresh.exchange(0), balancedReuse.exchange(0));
++    std::fprintf(stderr,"GOW54 faults map=%u invalidate=%u extend=%u\n",
++        map54.exchange(0), invalid54.exchange(0), extend54.exchange(0));
++    std::fprintf(stderr,"GOW54 HDR missing=%u arena=%u addr=%u mapping=%u frame=%u race=%u write=%u\n",
++        hdr_reason[0].exchange(0), hdr_reason[1].exchange(0), hdr_reason[2].exchange(0),
++        hdr_reason[3].exchange(0), hdr_reason[4].exchange(0), hdr_reason[5].exchange(0), hdr_reason[6].exchange(0));
+     std::fprintf(stderr,"GOW45 HDR A previousWaitUs=%llu\n",(unsigned long long)hdrWaitUs.exchange(0));
+     const auto pages = lightPages.exchange(0);
+     const auto us = lightUs.exchange(0);
+--- a/gpu/shadps4/video_core/buffer_cache/buffer_cache.cpp
++++ b/gpu/shadps4/video_core/buffer_cache/buffer_cache.cpp
+@@ -397,7 +397,10 @@
+             return;
+         }
+     }
+-    if (early && !fault) early->epoch.fetch_add(1, std::memory_order_release);
++    if (early && !fault) {
++        early->epoch.fetch_add(1, std::memory_order_release);
++        GowGraphicsLog::invalid54.fetch_add(1, std::memory_order_relaxed);
++    }
+     static const u64 window = [] {
+         const char* env = std::getenv("GOW3_FAULT_WINDOW");
+         const u64 kib = env ? std::strtoull(env, nullptr, 10) : 256;
+@@ -422,6 +425,7 @@
+         }
+     }, fuse ? window : 0, lighting);
+     if (extend && (!fuse || flushed)) {
++        GowGraphicsLog::extend54.fetch_add(1, std::memory_order_relaxed);
+         memory_tracker->ExtendWriteFault(Common::AlignDown(device_addr, window), window);
+     } else if (fuse) {
+         GowGraphicsLog::fusedFaults.fetch_add(1, std::memory_order_relaxed);
+@@ -684,7 +688,9 @@
+         h.previous_frame = frame;
+         h.hdr_offset = next_offset;
+         scheduler.Flush();
+-        if (ticket && !scheduler.IsFree(ticket)) {
++        const bool candidate = ticket && old_arena == arena && addr == old_addr &&
++            epoch == old_epoch && frame == old_frame + 1;
++        if (candidate && !scheduler.IsFree(ticket)) {
+             const auto start = std::chrono::steady_clock::now();
+             GowGraphicsLog::earlyWaits.fetch_add(1, std::memory_order_relaxed);
+             scheduler.Wait(ticket);
+@@ -692,9 +698,10 @@
+                 std::chrono::steady_clock::now() - start).count(), std::memory_order_relaxed);
+         }
+         bool reused = false;
+-        if (ticket && old_arena == arena && addr == old_addr &&
+-            epoch == old_epoch && frame == old_frame + 1 &&
++        bool attempted54 = false;
++        if (candidate &&
+             epoch == h.epoch.load(std::memory_order_acquire)) {
++            attempted54 = true;
+             h.storage.Invalidate(old_offset, 16);
+             reused = memory->TryWriteBacking(dst, h.storage.mapped_data.data() + old_offset, 16);
+         }
+@@ -704,6 +711,9 @@
+             GowGraphicsLog::earlyBytes.fetch_add(16, std::memory_order_relaxed);
+             GowGraphicsLog::TraceRange("hdr_prev", addr, 16);
+         } else {
++            unsigned reason = !ticket ? 0 : old_arena != arena ? 1 : addr != old_addr ? 2 :
++                epoch != old_epoch ? 3 : frame != old_frame + 1 ? 4 : !attempted54 ? 5 : 6;
++            GowGraphicsLog::hdr_reason[reason].fetch_add(1, std::memory_order_relaxed);
+             scheduler.Wait(h.previous_tick);
+             h.storage.Invalidate(next_offset, 16);
+             const bool ok = memory->TryWriteBacking(dst, h.storage.mapped_data.data() + next_offset, 16);
+@@ -1004,7 +1014,10 @@
+ }
+ 
+ void BufferCache::MapMemory(VAddr addr, u64 size) {
+-    if (early) early->epoch.fetch_add(1, std::memory_order_release);
++    if (early) {
++        early->epoch.fetch_add(1, std::memory_order_release);
++        GowGraphicsLog::map54.fetch_add(1, std::memory_order_relaxed);
++    }
+     memory_tracker->MarkRegionAsCpuModified(addr, size);
+ }
+ 
+--- a/gpu/shadps4/video_core/buffer_cache/region_manager.h
++++ b/gpu/shadps4/video_core/buffer_cache/region_manager.h
+@@ -119,9 +119,14 @@
+             if constexpr (enable) {
+                 if (window) {
+                     const auto first = (offset / window) * (window / TRACKER_BYTES_PER_PAGE);
+-                    RegionBits neighbours(~(gpu | writeable), first,
+-                                          first + window / TRACKER_BYTES_PER_PAGE);
+-                    cpu |= neighbours;
++                    if (window == 64 * TRACKER_BYTES_PER_PAGE) {
++                        // The default 256 KiB fault window is exactly one aligned word.
++                        cpu.IncludeUnmarkedWord(start_page, gpu, writeable);
++                    } else {
++                        RegionBits neighbours(~(gpu | writeable), first,
++                                              first + window / TRACKER_BYTES_PER_PAGE);
++                        cpu |= neighbours;
++                    }
+                 }
+             }
+             UpdateProtection<!enable, false>();
+--- a/gpu/shadps4/common/bit_array.h
++++ b/gpu/shadps4/common/bit_array.h
+@@ -109,6 +109,13 @@
+     }
+     const_iterator end() const {
+         return Iterator(*this, N);
++    }
++
++    // Same result as OR with the aligned word of ~(a | b), without
++    // constructing full bit arrays for a single page fault.
++    inline constexpr void IncludeUnmarkedWord(size_t idx, const BitArray& a, const BitArray& b) {
++        const size_t w = idx / BITS_PER_WORD;
++        data[w] |= ~(a.data[w] | b.data[w]);
+     }
+ 
+     inline constexpr void Set(size_t idx) {

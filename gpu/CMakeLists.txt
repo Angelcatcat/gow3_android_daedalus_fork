@@ -99,6 +99,19 @@ set(FFX_VK_PORTABLE_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(FFX_VK_PORTABLE_BUILD_PROBE OFF CACHE BOOL "" FORCE)
 add_subdirectory(third_party/fsr-vulkan EXCLUDE_FROM_ALL)
 
+# gow3: Complete FSR 4.1.1 Full + FSR 4.1.2 Lite Hexagon HTP NPU Async pipelines
+# ported from michaelisomer-cyber/Winlator-NeuralScale (GPLv3). Zero external QNN headers needed.
+if(ANDROID)
+    add_library(gow3_fsr4npu STATIC
+        third_party/fsr4npu/fsr4_qnn.c
+        third_party/fsr4npu/fsr411_full_gpu.c
+        third_party/fsr4npu/fsr412_lite.c)
+    target_include_directories(gow3_fsr4npu PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/third_party/fsr4npu)
+    target_compile_definitions(gow3_fsr4npu PRIVATE VK_USE_PLATFORM_ANDROID_KHR=1)
+    target_compile_options(gow3_fsr4npu PRIVATE -O2 -Wno-unused-function -Wno-missing-field-initializers)
+    target_link_libraries(gow3_fsr4npu PUBLIC Vulkan::Headers android log dl m)
+endif()
+
 # Host shaders -> headers (same scheme as shadPS4's host_shaders/CMakeLists.txt).
 set(SHADER_SRC ${CMAKE_CURRENT_SOURCE_DIR}/shadps4/video_core/host_shaders)
 set(SHADER_INCLUDE ${CMAKE_CURRENT_BINARY_DIR}/include)
@@ -192,6 +205,9 @@ if (NOT WIN32)
     target_link_options(gow3gpu PRIVATE -Wl,--allow-shlib-undefined)
 endif()
 target_link_libraries(gow3gpu PRIVATE ffx-vulkan::portable ffx-vulkan::fsr4-v07-vulkan)
+if(ANDROID)
+    target_link_libraries(gow3gpu PRIVATE gow3_fsr4npu)
+endif()
 # Android cross builds include host-side code-generation headers from conda;
 # conda's fmt headers can be v12 while Debian aarch64 libfmt is v10/11.
 # Using fmt header-only eliminates the missing fmt::v12 dynamic symbol that

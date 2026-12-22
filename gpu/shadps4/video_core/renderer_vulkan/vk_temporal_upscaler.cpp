@@ -16,6 +16,7 @@
 
 #include "gow3_settings.h"
 #include "gow3_fsr_npu.h"
+#include "gow3_fsr_npu_bridge.h"
 #include "gow3_toggles.h"
 #include "ffx_vk_portable.h"
 #include "video_core/host_shaders/upscale_merge_comp.h"
@@ -1133,7 +1134,8 @@ void TemporalUpscaler::Run() {
         dispatched = true;
     } else if (UseFsr4()) {
         dispatched = RecordFsr4(cmdbuf, {input_color, input_color_view, w, h},
-                                {input_depth, input_depth_view, w, h}, w, h, ow, oh, frame_ms);
+                                {input_depth, input_depth_view, w, h}, w, h, ow, oh, frame_ms,
+                                color.info.pixel_format, depth_format);
     } else if (UseDlss()) {
         dispatched = RecordDlss(
             cmdbuf,
@@ -1778,7 +1780,7 @@ void TemporalUpscaler::RunScaled() {
         } else {
             ok4 = RecordFsr4(cmdbuf, {color_image, color_view, source_width, source_height},
                             {depth_image, depth_view, source_width, source_height}, w, h, ow,
-                            oh, frame_ms);
+                            oh, frame_ms, color.info.pixel_format, depth_format);
         }
         if (ok4) {
             if (Gow3Settings::Get().upscaler != Gow3Settings::UpscalerTaa) {
@@ -2095,6 +2097,11 @@ namespace Vulkan {
 
 bool TemporalUpscaler::UseFsr4() const {
     const int selected = Gow3Settings::Get().upscaler;
+#if defined(__ANDROID__)
+    if (selected == Gow3Settings::UpscalerFsr4Npu) {
+        return !fsr4_failed;
+    }
+#endif
     const bool supported = selected == Gow3Settings::UpscalerFsr411
                                ? instance.IsFsr411Supported()
                                : instance.IsFsr4Int8Supported();
@@ -2103,31 +2110,51 @@ bool TemporalUpscaler::UseFsr4() const {
 
 bool TemporalUpscaler::RecordFsr4(vk::CommandBuffer cmdbuf, Fsr4Upscaler::Image color,
                                   Fsr4Upscaler::Image depth, u32 w, u32 h, u32 ow, u32 oh,
-                                  float frame_ms) {
+                                  float frame_ms, vk::Format color_fmt, vk::Format depth_fmt) {
     const auto& settings = Gow3Settings::Get();
     // Same jitter convention as FSR 3; the menu (or toggle 1 << 26) flips it for tests.
     const float sign =
         Gow3Toggle::Disabled(1u << 26) != settings.fsr4_invert_jitter.load() ? -1.0f : 1.0f;
     if (settings.upscaler == Gow3Settings::UpscalerFsr4Npu) {
-        static u32 npu_rw = 0, npu_rh = 0, npu_ow = 0, npu_oh = 0;
-        static bool npu_attempted = false;
         static std::string npu_reason;
-        if (!npu_attempted || npu_rw != w || npu_rh != h || npu_ow != ow || npu_oh != oh) {
-            npu_attempted = true;
-            npu_rw = w;
-            npu_rh = h;
-            npu_ow = ow;
-            npu_oh = oh;
-            Gow3FsrNpu::Init(w, h, ow, oh);
-        }
-        const auto npu_status = Gow3FsrNpu::GetStatus();
-        if (npu_status.initialized &&
-            Gow3FsrNpu::DispatchFrame(-1, -1, -1, -1, sign * jitter[0], sign * jitter[1], frame_ms)) {
+        const auto npu_res = Gow3FsrNpuBridge::Dispatch({
+            .instance = instance.GetInstance(),
+            .phys_dev = instance.GetPhysicalDevice(),
+            .device = instance.GetDevice(),
+            .graphics_qf = instance.GetGraphicsQueueFamilyIndex(),
+            .cmdbuf = cmdbuf,
+            .color_image = color.image,
+            .color_view = color.view,
+            .color_format = color_fmt,
+            .depth_image = depth.image,
+            .depth_view = depth.view,
+            .depth_format = depth_fmt,
+            .motion_image = vk::Image(motion_image),
+            .motion_view = *motion_view,
+            .motion_format = vk::Format::eR16G16Sfloat,
+            .output_image = vk::Image(output_image),
+            .output_view = *output_view,
+            .output_format = vk::Format::eR16G16B16A16Sfloat,
+            .render_width = w,
+            .render_height = h,
+            .output_width = ow,
+            .output_height = oh,
+            .jitter_x = sign * jitter[0],
+            .jitter_y = sign * jitter[1],
+            .frame_ms = frame_ms,
+            .near_plane = camera_motion.Near(),
+            .far_plane = 3000.0f,
+            .vertical_fov = camera_motion.VerticalFov(),
+            .sharpness = std::min(settings.sharpness.load(), 1.0f),
+            .reset = reset,
+            .auto_exposure = settings.fsr4_auto_exposure,
+        });
+        if (npu_res.ok) {
             Gow3Settings::Get().fsr4_problem = nullptr;
             return true;
         }
-        if (npu_status.reason && npu_reason != npu_status.reason) {
-            npu_reason = npu_status.reason;
+        if (npu_res.reason && npu_reason != npu_res.reason) {
+            npu_reason = npu_res.reason;
             Gow3Settings::Get().fsr4_problem = npu_reason.c_str();
         }
     }

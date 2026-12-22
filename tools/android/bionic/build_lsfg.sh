@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# Lossless Scaling frame generation (lsfg-vk v1.0.0, MIT) cross-compiled for Android Bionic
-# (aarch64-linux-android) with the repo's KGSL/Turnip sync-fd patches.
-#
-# Output: out/bionic/lsfg/{liblsfg-vk.so,VkLayer_LS_frame_generation.json,LICENSE.md}
-# Lossless Scaling's shaders come from the player's own Lossless.dll at run time, never the APK.
 set -Eeuo pipefail
 trap 'printf "Bionic lsfg-vk build failed at line %s: %s\n" "$LINENO" "$BASH_COMMAND" >&2' ERR
 cd -- "$(dirname -- "$0")/../../.."
@@ -31,19 +26,35 @@ patches=(tools/android/lsfg-patches/*.patch)
 LSFG_TAG=v1.0.0
 LSFG_COMMIT=7113d7d
 src=$PWD/.local-deps/android/src/lsfg-vk-bionic-$LSFG_TAG
+dxbc_vendor=$PWD/.local-deps/android/src/lsfg-vk-android-legacy
 build=$PWD/out/bionic/lsfg-build
 out=$PWD/out/bionic/lsfg
 
 if [[ ! -d $src/.git ]]; then
     mkdir -p "$(dirname "$src")"
-    git clone -q -c advice.detachedHead=false --depth 1 --branch "$LSFG_TAG" --recurse-submodules \
-        --shallow-submodules https://github.com/PancakeTAS/lsfg-vk.git "$src"
+    git clone -q -c advice.detachedHead=false --depth 1 --branch "$LSFG_TAG" \
+        https://github.com/PancakeTAS/lsfg-vk.git "$src"
 fi
 [[ $(git -C "$src" rev-parse --short=7 HEAD) == "$LSFG_COMMIT" ]] ||
     die "$src is not at $LSFG_TAG ($LSFG_COMMIT)"
 
-# Always start from pinned upstream source + repo patches.
-git -C "$src" checkout -q -- . && git -C "$src" clean -qfd
+# Initialize surviving submodules, skip deleted PancakeTAS/dxbc.
+for sm in $(git -C "$src" config --file .gitmodules --get-regexp path | awk '{print $2}'); do
+    [[ $sm == thirdparty/dxbc ]] && continue
+    git -C "$src" submodule update --init --depth 1 -- "$sm"
+done
+
+# Supply vendored thirdparty/dxbc from AlkaidLab/lsfg-vk-android-legacy.
+if [[ ! -f $src/thirdparty/dxbc/CMakeLists.txt ]]; then
+    rm -rf "$dxbc_vendor"
+    git clone -q --depth 1 https://github.com/AlkaidLab/lsfg-vk-android-legacy.git "$dxbc_vendor"
+    rm -rf "$src/thirdparty/dxbc"
+    cp -a "$dxbc_vendor/thirdparty/dxbc" "$src/thirdparty/dxbc"
+fi
+[[ -f $src/thirdparty/dxbc/CMakeLists.txt ]] || die "missing vendored thirdparty/dxbc"
+
+# Always start from pinned upstream source + repo patches (preserve thirdparty/).
+git -C "$src" checkout -q -- .
 for patch in "${patches[@]}"; do
     git -C "$src" apply --check --whitespace=nowarn "$PWD/$patch" ||
         die "patch does not apply: $patch"
@@ -61,7 +72,6 @@ ninja -C "$build" lsfg-vk >> "$build.log" 2>&1 || { grep -v '^\[' "$build.log" |
 
 mkdir -p "$out"
 "$strip_bin" --strip-debug -o "$out/liblsfg-vk.so" "$build/liblsfg-vk.so"
-# Keep implicit layer path relative so the Vulkan loader loads beside the JSON manifest.
 sed 's|"library_path": "liblsfg-vk.so"|"library_path": "./liblsfg-vk.so"|' \
     "$src/VkLayer_LS_frame_generation.json" > "$out/VkLayer_LS_frame_generation.json"
 grep -q '"./liblsfg-vk.so"' "$out/VkLayer_LS_frame_generation.json" ||

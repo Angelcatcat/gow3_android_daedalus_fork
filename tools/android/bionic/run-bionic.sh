@@ -23,6 +23,23 @@ case "$turnip" in
  *) echo "Invalid Bionic driver selection: $turnip" >&2; exit 2 ;;
 esac
 unset VK_DRIVER_FILES VK_ICD_FILENAMES VK_LAYER_PATH GOW3_LSFG LSFG_CONFIG GOW3_LSFG_STATE_FILE GOW3_LSFG_LIB DISABLE_LSFG
+if [ "$turnip" = gen8 ] || [ "$turnip" = adreno7xx ]; then
+ export GOW3_VULKAN_DRIVER="$runtime/drivers/$turnip/libvulkan_freedreno.so"
+ [ -f "$GOW3_VULKAN_DRIVER" ] || { echo "Bundled $turnip driver is missing" >&2; exit 2; }
+elif [ "$turnip" = custom ]; then
+ custom=${GOW3_CUSTOM_VULKAN_DRIVER:-}
+ case "$custom" in "$files"/gpu-drivers/*/*.so) ;; *) echo 'Invalid custom driver path' >&2; exit 2 ;; esac
+ [ -f "$custom" ] || { echo 'Selected custom driver is missing; select a driver on Home' >&2; exit 2; }
+ export GOW3_VULKAN_DRIVER="$custom"
+ # Companion libraries supplied in the package resolve beside the selected driver.
+ export LD_LIBRARY_PATH="$LD_LIBRARY_PATH:${custom%/*}"
+else unset GOW3_VULKAN_DRIVER; fi
+echo "Bionic Vulkan selection: $turnip${GOW3_VULKAN_DRIVER:+ ($GOW3_VULKAN_DRIVER)}"
+export GOW3_ANDROID_INPUT=1 GOW3_PAD_FILE="$base/android-pad.state" GOW3_PAD_QUIET=1
+export GOW3_IME_FILE="$base/ime.request" GOW3_AUDIO_FIFO="$base/audio.fifo"
+export GOW3_PRESENT_SOCKET="$base/present.sock"
+export GOW3_READBACK_LINEAR=1
+export GOW3_COPY_GPU_BUFFERS=1
 # Configure Lossless Scaling (lsfg-vk) implicit Vulkan layer when enabled and assets exist.
 lsfg_enabled=$(setting lsfg_enabled)
 lsfg_mult=$(setting lsfg_multiplier)
@@ -58,23 +75,6 @@ if [ -d "$runtime/qnn" ]; then
     export GOW3_QNN_DIR="$runtime/qnn"
     export ADSP_LIBRARY_PATH="$runtime/qnn${ADSP_LIBRARY_PATH:+:$ADSP_LIBRARY_PATH}"
 fi
-if [ "$turnip" = gen8 ] || [ "$turnip" = adreno7xx ]; then
- export GOW3_VULKAN_DRIVER="$runtime/drivers/$turnip/libvulkan_freedreno.so"
- [ -f "$GOW3_VULKAN_DRIVER" ] || { echo "Bundled $turnip driver is missing" >&2; exit 2; }
-elif [ "$turnip" = custom ]; then
- custom=${GOW3_CUSTOM_VULKAN_DRIVER:-}
- case "$custom" in "$files"/gpu-drivers/*/*.so) ;; *) echo 'Invalid custom driver path' >&2; exit 2 ;; esac
- [ -f "$custom" ] || { echo 'Selected custom driver is missing; select a driver on Home' >&2; exit 2; }
- export GOW3_VULKAN_DRIVER="$custom"
- # Companion libraries supplied in the package resolve beside the selected driver.
- export LD_LIBRARY_PATH="$LD_LIBRARY_PATH:${custom%/*}"
-else unset GOW3_VULKAN_DRIVER; fi
-echo "Bionic Vulkan selection: $turnip${GOW3_VULKAN_DRIVER:+ ($GOW3_VULKAN_DRIVER)}"
-export GOW3_ANDROID_INPUT=1 GOW3_PAD_FILE="$base/android-pad.state" GOW3_PAD_QUIET=1
-export GOW3_IME_FILE="$base/ime.request" GOW3_AUDIO_FIFO="$base/audio.fifo"
-export GOW3_PRESENT_SOCKET="$base/present.sock"
-export GOW3_READBACK_LINEAR=1
-export GOW3_COPY_GPU_BUFFERS=1
 probe="$runtime/bin/gow3-probe"
 case ${1:-game} in vulkan) exec "$probe" --vulkan-only ;; esac
 out="$base/out"

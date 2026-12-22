@@ -59,7 +59,7 @@ def derive(game, config, state_path, env):
         graphics_options.write_keys(config, {'frames_queued': '2'})
         ini = graphics_options.read_ini(config)
     requested_upscaler = ini.get('upscaler', 'off')
-    allowed_android_upscalers = {'off', 'fsr3', 'fsr4', 'fsr411', 'fsr4_npu'}
+    allowed_android_upscalers = {'off', 'fsr4_npu'}
     if android_port and requested_upscaler not in allowed_android_upscalers:
         graphics_options.write_keys(config, {'upscaler': 'off', 'preset': '0',
                                              'fsr1': '0', 'rcas': '0'})

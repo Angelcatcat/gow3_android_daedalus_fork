@@ -21,7 +21,7 @@ class AndroidFsrIntegrationTests(unittest.TestCase):
         self.assertIn("upscaler=off", ini)
         self.assertIn("render_resolution=720p", ini)
         self.assertIn('key = "render_resolution"', ui)
-        self.assertNotIn('key = "upscaler"', ui)
+        self.assertIn('key = "upscaler"', ui)
         self.assertNotIn('key = "preset"', ui)
         values = ("240p", "360p", "424p", "480p", "540p", "720p",
                   "900p", "native", "1440p", "1800p", "4K")

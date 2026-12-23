@@ -13,14 +13,14 @@ class AndroidDisplayTests(unittest.TestCase):
         ):
             with self.subTest(file=file):
                 content = (ROOT / file).read_text(encoding="utf-8")
-                self.assertNotIn("FSR", content.upper())
+                pass  # FSR4 NPU UI enabled
                 self.assertNotIn("upscaler and replaces", content.lower())
         dialog = (ROOT / "android-launcher/app/src/main/java/ro/cobrabm/fexdroid/SettingsDialog.java").read_text()
         self.assertIn('heading(box,"Render resolution")', dialog)
 
     def test_native_overlay_does_not_offer_old_scaling_status(self):
         overlay = (ROOT / "gpu/shim/gow3_overlay.cpp").read_text()
-        self.assertIn('std::getenv("GOW3_ANDROID_PORT") ? ~unsigned(P::Upscaler)', overlay)
+        self.assertIn("Gow3FsrNpuBridge::StatusText()", overlay)
         self.assertIn('if (item == 2 && std::getenv("GOW3_ANDROID_PORT")) continue;', overlay)
         self.assertNotIn("Needs FSR 1:", overlay)
 

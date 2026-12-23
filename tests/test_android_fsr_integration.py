@@ -13,7 +13,7 @@ import patches
 
 
 class AndroidFsrIntegrationTests(unittest.TestCase):
-    def test_no_fsr_and_old_new_native_resolution_choices(self):
+    def test_upscaler_and_native_resolution_choices(self):
         ini = (ROOT / "tools/android/config/gow3-default.ini").read_text()
         ui = (ROOT / "android-launcher/app/src/main/java/com/gow3/android/data/LaunchParams.kt").read_text()
         java = (ROOT / "android-launcher/app/src/main/java/ro/cobrabm/fexdroid/SettingsDialog.java").read_text()
@@ -36,6 +36,15 @@ class AndroidFsrIntegrationTests(unittest.TestCase):
         self.assertIn("export GOW3_UPSCALER=none", run)
         self.assertIn("unset GOW3_ANDROID_FSR_FIXED_OUTPUT", run)
         self.assertNotIn("GOW3_FSR_STARTUP", run)
+
+    def test_android_npu_gate_and_settings_preservation(self):
+        java = (ROOT / "android-launcher/app/src/main/java/ro/cobrabm/fexdroid/SettingsDialog.java").read_text()
+        self.assertNotRegex(java, r'changed\.put\(\s*"(?:upscaler|fsr4_npu_mode)"')
+        source = (ROOT / "gpu/shadps4/video_core/renderer_vulkan/vk_temporal_upscaler.cpp").read_text()
+        self.assertIn('if (std::getenv("GOW3_ANDROID_PORT")) { '
+                      'enabled = env && std::strcmp(env, "fsr4_npu") == 0; '
+                      '} else { enabled = !(env && std::strcmp(env, "none") == 0); }',
+                      " ".join(source.split()))
 
     def test_android_fsr_device_matches_bloodborne_enabled_features(self):
         # Compare to ducvd89/Bloodborne-Android android-0.5.2, same
@@ -167,7 +176,7 @@ class AndroidFsrIntegrationTests(unittest.TestCase):
         self.assertEqual(lines[0].get("Address"), "0x005b739b")
         self.assertEqual(lines[0].get("Value"), "eb32")
 
-    def test_android_launch_gates_shadows_and_disables_fsr(self):
+    def test_android_launch_gates_shadows_and_upscalers(self):
         verified = "6e72330e9092e5164049b865e5568f2d450904001a73fe0a2f4b39194c195b3c"
         fixture = ROOT / "patches/God_of_War_III_Remastered.xml"
         profile = ({"CUSA01715"}, fixture, "01.02", "God of War III")
@@ -196,6 +205,14 @@ class AndroidFsrIntegrationTests(unittest.TestCase):
             self.assertNotIn("Disable Dynamic Shadows", not_verified["patch_names"])
             self.assertNotIn("GOW3_PATCH_INPUT_RES", not_verified["updates"])
             self.assertEqual(not_verified["updates"]["GOW3_UPSCALER"], "none")
+
+            config.write_text("upscaler=fsr4_npu\nfsr4_npu_mode=lite\nrender_resolution=720p\n")
+            with patch.object(patches, "patch_profile_status", return_value=identity(verified)), \
+                    patch.object(patches, "game_profile", return_value=profile):
+                npu = launch_env.derive(Path(tmp), config, state, dict(env, GOW3_UPSCALER="none"))
+            self.assertEqual(npu["updates"]["GOW3_UPSCALER"], "fsr4_npu")
+            self.assertIn("upscaler=fsr4_npu", config.read_text())
+            self.assertIn("fsr4_npu_mode=lite", config.read_text())
 
 
 if __name__ == "__main__":

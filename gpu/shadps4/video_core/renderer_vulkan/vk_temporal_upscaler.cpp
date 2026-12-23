@@ -174,10 +174,13 @@ TemporalUpscaler::TemporalUpscaler(const Instance& instance_, Scheduler& schedul
                         : dlss->Problem();
         Gow3Settings::ConfigureDlssSupport(dlss && dlss->Available(), problem.c_str());
     }
-    // Available unless GOW3_UPSCALER=none; on/off and the parameters are the menu's settings.
+    // Android opts in only to the NPU backend. Desktop keeps its normal default.
     const char* env = std::getenv("GOW3_UPSCALER");
-    enabled = !std::getenv("GOW3_ANDROID_PORT") &&
-              !(env && std::strcmp(env, "none") == 0);
+    if (std::getenv("GOW3_ANDROID_PORT")) {
+        enabled = env && std::strcmp(env, "fsr4_npu") == 0;
+    } else {
+        enabled = !(env && std::strcmp(env, "none") == 0);
+    }
     if (const char* hash = std::getenv("GOW3_UPSCALE_BEFORE_CS")) {
         trigger_hash = std::strtoull(hash, nullptr, 16);
     }

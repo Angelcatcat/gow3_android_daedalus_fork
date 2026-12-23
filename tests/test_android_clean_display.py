@@ -1,4 +1,5 @@
 """Keep the Android-facing interface free of retired scaling controls."""
+import re
 import unittest
 from pathlib import Path
 
@@ -13,15 +14,22 @@ class AndroidDisplayTests(unittest.TestCase):
         ):
             with self.subTest(file=file):
                 content = (ROOT / file).read_text(encoding="utf-8")
-                pass  # FSR4 NPU UI enabled
                 self.assertNotIn("upscaler and replaces", content.lower())
         dialog = (ROOT / "android-launcher/app/src/main/java/ro/cobrabm/fexdroid/SettingsDialog.java").read_text()
         self.assertIn('heading(box,"Render resolution")', dialog)
 
     def test_native_overlay_does_not_offer_old_scaling_status(self):
         overlay = (ROOT / "gpu/shim/gow3_overlay.cpp").read_text()
-        self.assertIn("Gow3FsrNpuBridge::StatusText()", overlay)
-        self.assertIn('if (item == 2 && std::getenv("GOW3_ANDROID_PORT")) continue;', overlay)
+        self.assertRegex(
+            overlay,
+            r'if\s*\(s\.upscaler == Gow3Settings::UpscalerFsr4Npu\)\s*\{\s*'
+            r'sample\.upscaler = Gow3FsrNpuBridge::StatusText\(\);',
+        )
+        for row in ('CheckRow("Upscale with FSR 1",', 'InfoRow("FSR 1",'):
+            with self.subTest(row=row):
+                self.assertEqual(overlay.count(row), 1)
+                self.assertRegex(overlay, r'if\s*\(!std::getenv\("GOW3_ANDROID_PORT"\)\)\s*'
+                                 + re.escape(row))
         self.assertNotIn("Needs FSR 1:", overlay)
 
     def test_runtime_messages_do_not_mention_retired_feature(self):

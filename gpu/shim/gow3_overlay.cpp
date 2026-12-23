@@ -19,6 +19,7 @@
 #ifndef __ANDROID__
 #include <SDL3/SDL.h>
 #endif
+#include "gow3_fsr_npu_bridge.h"
 #include "gow3_settings.h"
 #include "gow3_orbs.h"
 #include "gow3_actors.h"
@@ -311,17 +312,27 @@ const Vulkan::Instance* overlay_instance = nullptr; // for the overlay's measure
 std::string OverlayText() {
     namespace P = Gow3PerfStats;
     const auto& s = Gow3Settings::Get();
-    // Android presents direct game frames; hide the obsolete scaler status
-    // from the HUD even if an older gow3.ini still has the legacy bit set.
-    const unsigned items = s.overlay_items &
-        (std::getenv("GOW3_ANDROID_PORT") ? ~unsigned(P::Upscaler) : ~0u);
+    const unsigned items = s.overlay_items;
     if ((items & (P::Gpu | P::Cpu | P::Ram | P::Vram)) && overlay_instance) {
         P::Start(*overlay_instance);
     }
     P::Sample sample = P::Latest();
     sample.fps = frame_ms_avg > 0.0f ? 1000.0f / frame_ms_avg : 0.0f;
     sample.frame_ms = frame_ms_avg;
-    sample.upscaler = UpscalerLabel(s.upscaler);
+    if (s.upscaler == Gow3Settings::UpscalerFsr4Npu) {
+        sample.upscaler = Gow3FsrNpuBridge::StatusText();
+    } else if (s.upscaler == Gow3Settings::UpscalerOff && s.fsr1) {
+        sample.upscaler = "FSR 1";
+    } else {
+        sample.upscaler = UpscalerLabel(s.upscaler);
+    }
+    const char* lsfg_env = std::getenv("GOW3_LSFG");
+    if (lsfg_env && std::strcmp(lsfg_env, "1") == 0) {
+        const char* info = std::getenv("GOW3_LSFG_INFO");
+        sample.framegen = (info && info[0]) ? (std::string("LSFG ") + info) : "LSFG on";
+    } else {
+        sample.framegen = "LSFG off";
+    }
     return P::Format(sample, items, s.overlay_layout == 0);
 }
 
@@ -498,10 +509,9 @@ void OverlayTab() {
     ImGui::SeparatorText("What to show");
     if (ImGui::BeginTable("##overlay_items", 2, ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableNextColumn();
-        static const char* const names[] = {"FPS", "Frametime", "Upscaler", "GPU (name and use)", "CPU (game)",
-                                            "RAM (game / total)", "VRAM (used / available)"};
-        for (unsigned item = 0; item < 7; ++item) {
-            if (item == 2 && std::getenv("GOW3_ANDROID_PORT")) continue;
+        static const char* const names[] = {"FPS", "Frametime", "Upscaler (FSR)", "GPU (name and use)", "CPU (game)",
+                                            "RAM (game / total)", "VRAM (used / available)", "Frame Gen (LSFG)"};
+        for (unsigned item = 0; item < 8; ++item) {
             const unsigned bit = 1u << item;
             bool on = (s.overlay_items & bit) != 0;
             if (ImGui::Checkbox(names[item], &on)) {

@@ -5,6 +5,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 #include "video_core/renderer_vulkan/vk_common.h"
 
 namespace Gow3FsrNpuBridge {
@@ -63,5 +64,8 @@ DispatchResult Dispatch(const DispatchParams& params);
 
 /// Release cached NPU pipelines and QNN handles.
 void Shutdown();
+
+/// Live one-line status string for the in-game HUD (exact FSR version + HTP timing or error).
+std::string StatusText();
 
 } // namespace Gow3FsrNpuBridge

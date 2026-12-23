@@ -138,14 +138,20 @@ internal fun AboutScreen(
     }
 }
 
-/** 语言 / Language 设置：跟随系统 / 简体中文 / English，切换后由调用方持久化并重建。 */
+/** 语言 / Language 设置：跟随系统 / 简体中文 / English / Português，切换后由调用方持久化并重建。 */
 @Composable
 internal fun LanguageSetting(onChange: (String) -> Unit) {
     val context = LocalContext.current
     val current = LanguageManager.read(context)
-    val options = listOf(
-        R.string.language_en to LanguageManager.EN,
-        R.string.language_pt to LanguageManager.PT,
+    val rows = listOf(
+        listOf(
+            R.string.language_follow_system to LanguageManager.FOLLOW_SYSTEM,
+            R.string.language_zh to LanguageManager.ZH,
+        ),
+        listOf(
+            R.string.language_en to LanguageManager.EN,
+            R.string.language_pt to LanguageManager.PT,
+        ),
     )
     Column(
         modifier = Modifier
@@ -154,29 +160,31 @@ internal fun LanguageSetting(onChange: (String) -> Unit) {
             .background(LauncherColors.surface)
             .border(BorderStroke(1.dp, LauncherColors.gold.copy(alpha = 0.4f)), RoundedCornerShape(12.dp))
             .padding(horizontal = 16.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text(stringResource(R.string.language_setting), color = LauncherColors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            options.forEach { (labelRes, value) ->
-                val selected = current == value
-                Text(
-                    stringResource(labelRes),
-                    color = if (selected) LauncherColors.textPrimary else LauncherColors.textMuted,
-                    fontSize = 12.sp,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (selected) LauncherColors.crimson else LauncherColors.navSurface)
-                        .border(BorderStroke(1.dp, LauncherColors.gold.copy(alpha = 0.45f)), RoundedCornerShape(8.dp))
-                        .clickable { onChange(value) }
-                        .padding(vertical = 10.dp, horizontal = 8.dp),
-                )
+        rows.forEach { options ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                options.forEach { (labelRes, value) ->
+                    val selected = current == value
+                    Text(
+                        stringResource(labelRes),
+                        color = if (selected) LauncherColors.textPrimary else LauncherColors.textMuted,
+                        fontSize = 12.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (selected) LauncherColors.crimson else LauncherColors.navSurface)
+                            .border(BorderStroke(1.dp, LauncherColors.gold.copy(alpha = 0.45f)), RoundedCornerShape(8.dp))
+                            .clickable { onChange(value) }
+                            .padding(vertical = 10.dp, horizontal = 8.dp),
+                    )
+                }
             }
         }
     }

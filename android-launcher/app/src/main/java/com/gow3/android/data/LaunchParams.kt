@@ -157,6 +157,46 @@ internal object LaunchParams {
             defaultValue = "0",
             descriptionRes = R.string.param_desc_free_camera,
         ),
+        LaunchParam(
+            key = "upscaler", labelRes = R.string.param_upscaler, groupRes = R.string.param_group_upscaling,
+            options = listOf(
+                LaunchOption("off", R.string.param_option_off),
+                LaunchOption("fsr3", R.string.param_option_upscaler_fsr3),
+                LaunchOption("fsr4_npu", R.string.param_option_upscaler_fsr4_npu),
+            ),
+            defaultValue = "fsr4_npu",
+            descriptionRes = R.string.param_desc_upscaler,
+        ),
+        LaunchParam(
+            key = "fsr4_npu_mode", labelRes = R.string.param_fsr4_npu_mode, groupRes = R.string.param_group_upscaling,
+            options = listOf(
+                LaunchOption("full", R.string.param_option_fsr4_full),
+                LaunchOption("lite", R.string.param_option_fsr4_lite),
+            ),
+            defaultValue = "full",
+            descriptionRes = R.string.param_desc_fsr4_npu_mode,
+        ),
+        LaunchParam(
+            key = "sharpness", labelRes = R.string.param_sharpness, groupRes = R.string.param_group_upscaling,
+            options = listOf(
+                LaunchOption("0.00", R.string.param_option_sharp_0),
+                LaunchOption("0.25", R.string.param_option_sharp_25),
+                LaunchOption("0.50", R.string.param_option_sharp_50),
+                LaunchOption("0.75", R.string.param_option_sharp_75),
+                LaunchOption("1.00", R.string.param_option_sharp_100),
+            ),
+            defaultValue = "0.25",
+            descriptionRes = R.string.param_desc_sharpness,
+        ),
+        LaunchParam(
+            key = "fsr1", labelRes = R.string.param_fsr1, groupRes = R.string.param_group_upscaling,
+            options = listOf(
+                LaunchOption("0", R.string.param_option_off),
+                LaunchOption("1", R.string.param_option_on),
+            ),
+            defaultValue = "0",
+            descriptionRes = R.string.param_desc_fsr1,
+        ),
     )
 
     /** 参数的当前原始值；缺失或为空时返回其默认值。 */

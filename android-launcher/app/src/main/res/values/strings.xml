@@ -248,4 +248,41 @@
     <string name="param_expand_video_arena">Expand video arena</string>
     <string name="param_desc_expand_video_arena">Increases the game video arena independently of resolution. OFF keeps the original arena and may cause texture errors or crashes, especially at higher resolutions. Requires restart.</string>
     <string name="contact_bionic_label">Android/Bionic runtime</string>
+
+    <!-- FSR4 NPU / Upscaling -->
+    <string name="param_group_upscaling">FSR4 NPU / UPSCALING</string>
+    <string name="param_upscaler">Upscaler</string>
+    <string name="param_option_upscaler_fsr3">FSR 3.1 (GPU)</string>
+    <string name="param_option_upscaler_fsr4_npu">FSR 4 NPU (HTP)</string>
+    <string name="param_desc_upscaler">Selects the temporal upscaler. FSR 4 NPU runs asynchronously on Qualcomm Hexagon HTP (falls back to GPU FSR if unavailable).</string>
+    <string name="param_fsr4_npu_mode">FSR 4 NPU model</string>
+    <string name="param_option_fsr4_full">FSR 4.1.1 Full (NPU Async)</string>
+    <string name="param_option_fsr4_lite">FSR 4.1.2 Lite (NPU Async)</string>
+    <string name="param_desc_fsr4_npu_mode">Full (4.1.1) gives best quality with automatic Lite fallback; Lite (4.1.2) runs faster with lower HTP load.</string>
+    <string name="param_sharpness">FSR sharpness</string>
+    <string name="param_option_sharp_0">0%</string>
+    <string name="param_option_sharp_25">25%</string>
+    <string name="param_option_sharp_50">50%</string>
+    <string name="param_option_sharp_75">75%</string>
+    <string name="param_option_sharp_100">100%</string>
+    <string name="param_desc_sharpness">RCAS sharpening strength applied by FSR4.</string>
+    <string name="param_fsr1">Legacy FSR 1</string>
+    <string name="param_desc_fsr1">Keep OFF when using FSR 4 NPU to avoid double-upscaling.</string>
+
+    <!-- Lossless Scaling (LSFG) & QNN status -->
+    <string name="lsfg_card_title">LOSSLESS SCALING (LSFG) &amp; NPU ASSETS</string>
+    <string name="lsfg_dll_ready_fmt">Lossless.dll: Ready (%1$s)</string>
+    <string name="lsfg_dll_missing">Lossless.dll: Not imported (tap below to import)</string>
+    <string name="qnn_status_full_ready">QNN / FSR4 NPU: 4.1.1 Full + HTP assets ready</string>
+    <string name="qnn_status_lite_ready">QNN / FSR4 NPU: 4.1.2 Lite assets ready</string>
+    <string name="qnn_status_missing">QNN / FSR4 NPU: Missing in files/gow3port/arm64/qnn/</string>
+    <string name="lsfg_import_dll">Import Lossless.dll</string>
+    <string name="lsfg_importing">Importing…</string>
+    <string name="lsfg_import_success">Lossless.dll imported</string>
+    <string name="lsfg_import_failed">Failed to import Lossless.dll</string>
+    <string name="lsfg_enabled_label">Enable LSFG frame generation</string>
+    <string name="lsfg_multiplier_label">Frame multiplier</string>
+    <string name="lsfg_flow_scale_label">Flow scale</string>
+    <string name="lsfg_hdr_label">HDR mode</string>
+    <string name="lsfg_card_hint">Changes are saved to gow3.ini immediately. Lossless.dll is copied into files/gow3port/Lossless.dll (no root required).</string>
 </resources>

@@ -65,6 +65,7 @@ EOF
     export VK_LAYER_PATH="$runtime/lsfg"
     export LSFG_CONFIG="$lsfg_cfg"
     export GOW3_LSFG=1
+    export GOW3_LSFG_INFO="${lsfg_mult}x flow ${lsfg_flow}$([ "$lsfg_hdr" = "1" ] && echo " HDR" || echo "")"
     export GOW3_LSFG_LIB="$runtime/lsfg/liblsfg-vk.so"
     echo "Bionic LSFG enabled: multiplier=${lsfg_mult}x flow=${lsfg_flow} hdr=${lsfg_hdr}"
 else
@@ -109,9 +110,12 @@ mem_kb=$(awk '/^MemTotal:/{print $2}' /proc/meminfo 2>/dev/null || true)
 export GOW3_ANDROID_PORT=1
 unset GOW3_ANDROID_FSR_FIXED_OUTPUT GOW3_RENDER_RES GOW3_PATCH_INPUT_RES
 configured_upscaler=$(setting upscaler)
+configured_fsr4_mode=$(setting fsr4_npu_mode)
 export GOW3_UPSCALER="${configured_upscaler:-fsr4_npu}"
+export GOW3_FSR4_NPU_MODE="${configured_fsr4_mode:-full}"
 export GOW3_FSR1="$(setting fsr1)"
 export GOW3_RCAS="$(setting rcas)"
+echo "Bionic FSR check: upscaler=${GOW3_UPSCALER} fsr4_mode=${GOW3_FSR4_NPU_MODE} fsr1=${GOW3_FSR1:-0} rcas=${GOW3_RCAS:-0} qnn_dir=${GOW3_QNN_DIR:-missing} libQnnHtp=$([ -f "$runtime/qnn/libQnnHtp.so" ] && echo ok || echo missing) prepare=$([ -f "$runtime/qnn/libQnnHtpPrepare.so" ] && echo ok || echo missing) v79_skel=$([ -f "$runtime/qnn/adsp/libQnnHtpV79Skel.so" ] || [ -f "$runtime/qnn/libQnnHtpV79Skel.so" ] && echo ok || echo missing) fsr411_full=$([ -d "$runtime/qnn/fsr411_full/performance" ] && echo ok || echo missing) fsr412_lite=$([ -d "$runtime/qnn/fsr412_lite" ] && echo ok || echo missing)"
 eval "$("$python" "$base/scripts/launch_env.py" --game "$game" --config "$GOW3_CONFIG" --state "$out/graphics_state.json" --shell)"
 # Report what will actually be patched into the verified CUSA01715 eboot, not
 # merely the preset selected by the UI. scripts/patches.py checks the signature

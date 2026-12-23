@@ -163,4 +163,121 @@
     <string name="folder_choose_update">选择升级补丁目录</string>
     <string name="folder_choose_game">选择游戏目录</string>
     <string name="no_folder_picker_fmt">没有目录选择器：%1$s</string>
+    <string name="param_render_resolution">渲染分辨率</string>
+    <string name="param_render_resolution_desc">设置游戏内部渲染分辨率，下次启动生效。</string>
+    <string name="param_resolution_original">1080p</string>
+    <string name="param_resolution_480">480p</string>
+    <string name="param_resolution_720">720p</string>
+    <string name="param_resolution_900">900p</string>
+    <string name="param_resolution_1440">1440p</string>
+    <string name="param_resolution_1800">1800p</string>
+    <string name="param_resolution_4k">4K</string>
+    <string name="param_resolution_240">240p</string>
+    <string name="param_resolution_360">360p</string>
+    <string name="param_resolution_424">424p</string>
+    <string name="param_resolution_540">540p</string>
+    <string name="param_option_quality">画质</string>
+    <string name="param_option_performance">性能</string>
+    <string name="param_option_ultra_performance">超级性能</string>
+    <string name="param_shadows">禁用动态阴影</string>
+    <string name="param_desc_shadows">开启后应用已验证的 CUSA01715 v1.02 补丁禁用动态阴影（重启生效）；关闭保留原始阴影。</string>
+    <string name="language_pt">Português (Brasil)</string>
+    <string name="pkg_install">安装 PKG</string>
+    <string name="pkg_update">安装升级补丁 PKG</string>
+    <string name="setup_title">设置《战神 III》</string>
+    <string name="setup_message">你想如何添加游戏？可以直接将 PKG 安装到指定目录，或选择已解压的游戏目录。</string>
+    <string name="setup_folder">选择目录</string>
+    <string name="param_group_fps">帧率显示</string>
+    <string name="param_show_fps">显示 FPS</string>
+    <string name="param_fps_position">FPS 显示位置</string>
+    <string name="param_fps_size">FPS 显示大小</string>
+    <string name="fps_top_left">左上角</string>
+    <string name="fps_top_center">顶部居中</string>
+    <string name="fps_top_right">右上角</string>
+    <string name="fps_size_50" formatted="false">50%</string>
+    <string name="fps_size_75" formatted="false">75%</string>
+    <string name="fps_size_100" formatted="false">100%</string>
+    <string name="fps_size_125" formatted="false">125%</string>
+    <string name="fps_size_150" formatted="false">150%</string>
+    <string name="fps_size_200" formatted="false">200%</string>
+    <string name="fps_size_250" formatted="false">250%</string>
+    <string name="fps_size_300" formatted="false">300%</string>
+    <string name="contact_base_label">基础项目</string>
+    <string name="contact_youtube_label">YouTube</string>
+    <string name="contact_bionic_label">Android/Bionic 运行时</string>
+    <string name="param_anisotropy">各向异性过滤</string>
+    <string name="param_option_game_default">游戏默认</string>
+    <string name="param_desc_anisotropy">提升斜视角贴图清晰度，可能略微降低性能，重启后生效。</string>
+    <string name="param_option_2x">2×</string>
+    <string name="param_option_4x">4×</string>
+    <string name="param_option_8x">8×</string>
+    <string name="param_option_16x">16×</string>
+    <string name="gpu_driver_title">VULKAN 驱动</string>
+    <string name="gpu_driver_auto">自动（Adreno 7xx 用 R6；8xx 用 V37；其他用系统驱动）</string>
+    <string name="gpu_driver_system">系统驱动</string>
+    <string name="gpu_driver_bundled">内置 Turnip Gen8 V37 修改版</string>
+    <string name="gpu_driver_import">导入驱动 ZIP</string>
+    <string name="gpu_driver_importing">正在导入驱动…</string>
+    <string name="gpu_driver_hint">导入 Android ARM64 AdrenoTools 驱动 ZIP，导入后会自动选中，下次启动游戏生效。</string>
+    <string name="gpu_driver_error">驱动选择失败</string>
+    <string name="gpu_driver_invalid">无法导入或选择该驱动。请选择包含 meta.json 和驱动库的有效 Android AdrenoTools ZIP。</string>
+    <string name="gpu_driver_wrong_abi">该驱动不是 Android ARM64 动态库，不支持 Windows/Linux 驱动。</string>
+    <string name="gpu_driver_newer_android">该驱动需要更高版本的 Android。</string>
+    <string name="gpu_driver_missing">所选驱动不可用，请重新导入或选择其他驱动。</string>
+    <string name="nav_mods">补丁</string>
+    <string name="param_android_fullscreen">全屏显示</string>
+    <string name="param_desc_android_fullscreen">铺满手机屏幕；关闭则保持原始 16:9 比例。</string>
+    <string name="patch_next_launch">改动将在下次启动游戏时生效。分辨率与帧率请在首页设置。</string>
+    <string name="patch_automatic">由现有修复与分辨率设置自动管理。</string>
+    <string name="patch_skip_intro">跳过开场动画</string>
+    <string name="patch_skip_video">按 X 键跳过任意过场视频</string>
+    <string name="patch_texture_fix">贴图花屏修复</string>
+    <string name="patch_black_screen">启动黑屏修复</string>
+    <string name="patch_ssao">禁用 SSAO</string>
+    <string name="patch_blur">禁用动态模糊</string>
+    <string name="patch_dof">禁用景深</string>
+    <string name="patch_bloom">禁用泛光</string>
+    <string name="patch_particles">禁用软粒子</string>
+    <string name="patch_save_failed">补丁设置保存失败。</string>
+    <string name="patch_effect_note">可选特效补丁需要受支持的 01.02 可执行文件。</string>
+    <string name="gpu_driver_adreno7xx">Turnip 26.3 R6（Adreno 7xx）</string>
+    <string name="param_expand_video_arena">扩展显存竞技场</string>
+    <string name="param_desc_expand_video_arena">独立于分辨率增大游戏视频内存池。关闭保留原始大小，高分辨率下可能出现贴图错误或崩溃，重启生效。</string>
+
+    <!-- FSR4 NPU / 超分设置 -->
+    <string name="param_group_upscaling">FSR4 NPU / 超分</string>
+    <string name="param_upscaler">超分算法</string>
+    <string name="param_option_upscaler_fsr3">FSR 3.1（GPU）</string>
+    <string name="param_option_upscaler_fsr4_npu">FSR 4 NPU（HTP）</string>
+    <string name="param_desc_upscaler">选择时域超分方案。FSR 4 NPU 异步运行在高通 Hexagon HTP 上，不可用时自动回退。</string>
+    <string name="param_fsr4_npu_mode">FSR 4 NPU 模型</string>
+    <string name="param_option_fsr4_full">FSR 4.1.1 Full（NPU 异步）</string>
+    <string name="param_option_fsr4_lite">FSR 4.1.2 Lite（NPU 异步）</string>
+    <string name="param_desc_fsr4_npu_mode">Full（4.1.1）画质最佳，不可用时自动回退 Lite；Lite（4.1.2）速度更快、HTP 负载更低。</string>
+    <string name="param_sharpness">FSR 锐化</string>
+    <string name="param_option_sharp_0">0%</string>
+    <string name="param_option_sharp_25">25%</string>
+    <string name="param_option_sharp_50">50%</string>
+    <string name="param_option_sharp_75">75%</string>
+    <string name="param_option_sharp_100">100%</string>
+    <string name="param_desc_sharpness">FSR4 使用的 RCAS 锐化强度。</string>
+    <string name="param_fsr1">旧版 FSR 1</string>
+    <string name="param_desc_fsr1">开启 FSR 4 NPU 时建议关闭，避免重复超分。</string>
+
+    <!-- 小黄鸭（LSFG）导入与设置 / QNN 状态 -->
+    <string name="lsfg_card_title">小黄鸭插帧（LSFG）与 NPU 资产</string>
+    <string name="lsfg_dll_ready_fmt">Lossless.dll：已导入（%1$s）</string>
+    <string name="lsfg_dll_missing">Lossless.dll：未导入（点击下方按钮导入）</string>
+    <string name="qnn_status_full_ready">QNN / FSR4 NPU：4.1.1 Full + HTP 资产已就绪</string>
+    <string name="qnn_status_lite_ready">QNN / FSR4 NPU：4.1.2 Lite 资产已就绪</string>
+    <string name="qnn_status_missing">QNN / FSR4 NPU：未检测到 files/gow3port/arm64/qnn/</string>
+    <string name="lsfg_import_dll">导入 Lossless.dll</string>
+    <string name="lsfg_importing">正在导入…</string>
+    <string name="lsfg_import_success">Lossless.dll 导入成功</string>
+    <string name="lsfg_import_failed">Lossless.dll 导入失败</string>
+    <string name="lsfg_enabled_label">开启小黄鸭插帧（LSFG）</string>
+    <string name="lsfg_multiplier_label">插帧倍率</string>
+    <string name="lsfg_flow_scale_label">光流缩放（Flow Scale）</string>
+    <string name="lsfg_hdr_label">HDR 模式</string>
+    <string name="lsfg_card_hint">修改会立即写入 gow3.ini。点击导入会把 Lossless.dll 复制到应用私有目录 files/gow3port/Lossless.dll，无需 Root。</string>
 </resources>

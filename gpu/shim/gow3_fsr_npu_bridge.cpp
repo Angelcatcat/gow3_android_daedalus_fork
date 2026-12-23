@@ -6,6 +6,7 @@
 
 #if defined(__ANDROID__)
 
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -27,6 +28,24 @@ WlFsr412Lite* g_lite = nullptr;
 bool g_full_failed = false;
 bool g_lite_failed = false;
 uint64_t g_seq = 1;
+uint64_t g_ok_frames = 0;
+std::string g_last_err;
+std::string g_last_active;
+std::string g_status_text = "FSR 4 NPU (waiting)";
+
+void LogLine(const char* msg) {
+    std::printf("%s\n", msg);
+    std::fflush(stdout);
+}
+
+void LogErrorOnce(const std::string& msg) {
+    g_status_text = "FSR 4 NPU (" + msg + ")";
+    if (g_last_err != msg) {
+        g_last_err = msg;
+        std::printf("FSR4-NPU ERROR: %s\n", msg.c_str());
+        std::fflush(stdout);
+    }
+}
 
 std::string ResolveFsr4Dir() {
     if (const char* env = std::getenv("GOW3_FSR4_NPU_DIR"); env && env[0]) {
@@ -225,6 +244,35 @@ void ResetLocked() {
     g_full_failed = false;
     g_lite_failed = false;
     g_vk_ready = false;
+    g_ok_frames = 0;
+    g_last_err.clear();
+    g_last_active.clear();
+}
+
+void LogActive(const char* version, const DispatchParams& p, const DispatchResult& res) {
+    ++g_ok_frames;
+    char hud[160];
+    if (res.used_npu && res.htp_us > 0) {
+        std::snprintf(hud, sizeof(hud), "%s (HTP %.1fms)", version, res.htp_us / 1000.0f);
+    } else if (res.used_npu) {
+        std::snprintf(hud, sizeof(hud), "%s (HTP)", version);
+    } else {
+        std::snprintf(hud, sizeof(hud), "%s (GPU)", version);
+    }
+    g_status_text = hud;
+    const std::string ver(version);
+    if (g_last_active != ver || (g_ok_frames % 300 == 0)) {
+        g_last_active = ver;
+        std::printf("FSR4-NPU ACTIVE: version=%s used_npu=%d %ux%u->%ux%u gpu_us=%u htp_us=%u frame=%llu reason=%s\n",
+                    version,
+                    res.used_npu ? 1 : 0,
+                    p.render_width, p.render_height,
+                    p.output_width, p.output_height,
+                    res.gpu_us, res.htp_us,
+                    static_cast<unsigned long long>(g_ok_frames),
+                    res.reason ? res.reason : "ok");
+        std::fflush(stdout);
+    }
 }
 
 } // namespace
@@ -235,6 +283,7 @@ DispatchResult Dispatch(const DispatchParams& params) {
     if (!params.device || !params.cmdbuf || !params.color_image || !params.depth_image ||
         !params.motion_image || !params.output_image) {
         res.reason = "npu-invalid-params";
+        LogErrorOnce("npu-invalid-params");
         return res;
     }
     if (!g_vk_ready || g_vk.device != static_cast<VkDevice>(params.device)) {
@@ -242,8 +291,15 @@ DispatchResult Dispatch(const DispatchParams& params) {
         g_fsr4_dir = ResolveFsr4Dir();
         if (g_fsr4_dir.empty()) {
             res.reason = "missing-GOW3_QNN_DIR";
+            LogErrorOnce("missing-GOW3_QNN_DIR (set GOW3_FSR4_NPU_DIR or GOW3_QNN_DIR)");
             return res;
         }
+        std::printf("FSR4-NPU INIT: dir=%s preferred_mode=%s %ux%u->%ux%u\n",
+                    g_fsr4_dir.c_str(),
+                    PreferLiteMode() ? "lite(4.1.2)" : "full(4.1.1)",
+                    params.render_width, params.render_height,
+                    params.output_width, params.output_height);
+        std::fflush(stdout);
         PopulateDispatch(params);
     }
 
@@ -264,12 +320,15 @@ DispatchResult Dispatch(const DispatchParams& params) {
     auto try_full = [&]() -> bool {
         if (g_full_failed) return false;
         if (!g_full) {
+            LogLine("FSR4-NPU: creating FSR 4.1.1 Full (NPU Async)...");
             g_full = wl_fsr411_full_gpu_create(&g_vk, g_fsr4_dir.c_str(), "async_eco");
             if (!g_full) {
                 g_full_failed = true;
                 res.reason = "fsr411-full-create-failed";
+                LogErrorOnce("fsr411-full-create-failed (check libQnnHtp.so, libQnnHtpPrepare.so, adsp/, fsr411_full/)");
                 return false;
             }
+            LogLine("FSR4-NPU: FSR 4.1.1 Full (NPU Async) created OK");
         }
         int used_npu = 0;
         uint32_t gpu_us = 0, htp_us = 0;
@@ -289,21 +348,28 @@ DispatchResult Dispatch(const DispatchParams& params) {
             res.gpu_us = gpu_us;
             res.htp_us = htp_us;
             res.reason = reason ? reason : "fsr411-full-npu-async";
+            LogActive("FSR 4.1.1 Full (NPU Async)", params, res);
             return true;
         }
-        if (reason) res.reason = reason;
+        if (reason) {
+            res.reason = reason;
+            LogErrorOnce(std::string("fsr411-full-dispatch-failed: ") + reason);
+        }
         return false;
     };
 
     auto try_lite = [&]() -> bool {
         if (g_lite_failed) return false;
         if (!g_lite) {
+            LogLine("FSR4-NPU: creating FSR 4.1.2 Lite (NPU Async)...");
             g_lite = wl_fsr412_lite_create(&g_vk, g_fsr4_dir.c_str(), "async_eco");
             if (!g_lite) {
                 g_lite_failed = true;
                 res.reason = "fsr412-lite-create-failed";
+                LogErrorOnce("fsr412-lite-create-failed (check libQnnHtp.so, adsp/, fsr412_lite/)");
                 return false;
             }
+            LogLine("FSR4-NPU: FSR 4.1.2 Lite (NPU Async) created OK");
         }
         int used_npu = 0;
         uint32_t gpu_us = 0, htp_us = 0;
@@ -324,9 +390,13 @@ DispatchResult Dispatch(const DispatchParams& params) {
             res.gpu_us = gpu_us;
             res.htp_us = htp_us;
             res.reason = reason ? reason : "fsr412-lite-npu-async";
+            LogActive("FSR 4.1.2 Lite (NPU Async)", params, res);
             return true;
         }
-        if (reason) res.reason = reason;
+        if (reason) {
+            res.reason = reason;
+            LogErrorOnce(std::string("fsr412-lite-dispatch-failed: ") + reason);
+        }
         return false;
     };
 
@@ -345,6 +415,11 @@ void Shutdown() {
     ResetLocked();
 }
 
+std::string StatusText() {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    return g_status_text;
+}
+
 } // namespace Gow3FsrNpuBridge
 
 #else
@@ -358,6 +433,10 @@ DispatchResult Dispatch(const DispatchParams&) {
 }
 
 void Shutdown() {}
+
+std::string StatusText() {
+    return "FSR 4 NPU (android only)";
+}
 
 } // namespace Gow3FsrNpuBridge
 
